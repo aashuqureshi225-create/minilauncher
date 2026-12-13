@@ -1,7 +1,14 @@
 package com.aashu.minilauncher
 
+import android.accessibilityservice.AccessibilityService
+import android.app.Activity
+import android.app.WallpaperManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.Settings
@@ -9,71 +16,86 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
-import android.accessibilityservice.AccessibilityService
-import android.content.SharedPreferences
-import android.os.Build
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Switch
-import android.app.Activity
-import android.app.WallpaperManager
-import android.content.ClipData
-import android.content.ClipboardManager
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontFamily
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
-    private var screen by mutableStateOf("home")
+    private var homeTick by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        addOnNewIntentListener { screen = "home" }
+        addOnNewIntentListener { homeTick++ }
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                Root(screen) { screen = it }
-            }
+            MaterialTheme(colorScheme = darkColorScheme()) { Root(homeTick) }
         }
     }
 }
@@ -85,6 +107,12 @@ val LocalFont = compositionLocalOf<FontFamily> { FontFamily.Default }
 val themeBg = listOf(Color.Black, Color.White, Color.Black, Color.Black)
 val themeFg = listOf(Color.White, Color.Black, Color(0xFFFFB000), Color(0xFF33FF77))
 val themeNames = listOf("Black", "White", "Amber", "Green")
+val themeBlobs = listOf(
+    listOf(Color(0xFF6A4CFF), Color(0xFF00B7FF), Color(0xFFFF4DA6)),
+    listOf(Color(0xFF6A4CFF), Color(0xFF00B7FF), Color(0xFFFF4DA6)),
+    listOf(Color(0xFFFFB000), Color(0xFFFF6A00), Color(0xFFFFD866)),
+    listOf(Color(0xFF33FF77), Color(0xFF00C2A8), Color(0xFF7CFF00))
+)
 val fonts = listOf(FontFamily.Default, FontFamily.Serif, FontFamily.Monospace, FontFamily.Cursive)
 val fontNames = listOf("Default", "Serif", "Mono", "Cursive")
 
@@ -156,23 +184,119 @@ fun expandNotifications(ctx: Context) {
     }
 }
 
+// ---------- Liquid glass helpers ----------
+
 @Composable
-fun T(s: String, size: Int, fs: Float, m: Modifier = Modifier, a: Float = 1f) {
-    Text(s, color = LocalFg.current.copy(alpha = a), fontSize = (size * fs).sp, fontFamily = LocalFont.current, modifier = m)
+fun Modifier.glass(shape: Shape = RoundedCornerShape(22.dp)): Modifier {
+    val fg = LocalFg.current
+    return this
+        .clip(shape)
+        .background(Brush.verticalGradient(listOf(fg.copy(alpha = 0.16f), fg.copy(alpha = 0.05f))))
+        .border(
+            1.dp,
+            Brush.linearGradient(listOf(fg.copy(alpha = 0.55f), fg.copy(alpha = 0.05f), fg.copy(alpha = 0.3f))),
+            shape
+        )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Modifier.liquid(onClick: () -> Unit, onLong: (() -> Unit)? = null): Modifier {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val sc by animateFloatAsState(
+        if (pressed) 0.94f else 1f,
+        spring(dampingRatio = 0.35f, stiffness = 400f),
+        label = "press"
+    )
+    return this
+        .graphicsLayer { scaleX = sc; scaleY = sc }
+        .combinedClickable(interactionSource = src, indication = null, onClick = onClick, onLongClick = onLong)
 }
 
 @Composable
-fun Root(screen: String, setScreen: (String) -> Unit) {
+fun LiquidBg(cols: List<Color>) {
+    val t = rememberInfiniteTransition(label = "liquid")
+    val a by t.animateFloat(0f, 1f, infiniteRepeatable(tween(15000, easing = LinearEasing), RepeatMode.Reverse), label = "a")
+    val b by t.animateFloat(1f, 0f, infiniteRepeatable(tween(21000, easing = LinearEasing), RepeatMode.Reverse), label = "b")
+    Canvas(Modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        fun blob(c: Color, cx: Float, cy: Float, r: Float) {
+            drawCircle(
+                Brush.radialGradient(listOf(c.copy(alpha = 0.32f), Color.Transparent), center = Offset(cx, cy), radius = r),
+                radius = r,
+                center = Offset(cx, cy)
+            )
+        }
+        blob(cols[0], w * (0.1f + 0.7f * a), h * (0.15f + 0.25f * b), w * 0.75f)
+        blob(cols[1], w * (0.9f - 0.7f * a), h * (0.55f + 0.2f * a), w * 0.8f)
+        blob(cols[2], w * (0.2f + 0.6f * b), h * (0.9f - 0.2f * b), w * 0.7f)
+    }
+}
+
+@Composable
+fun T(s: String, size: Int, fs: Float, m: Modifier = Modifier, a: Float = 1f) {
+    Text(
+        s, color = LocalFg.current.copy(alpha = a), fontSize = (size * fs).sp,
+        fontFamily = LocalFont.current, modifier = m
+    )
+}
+
+@Composable
+fun GlassRow(s: String, size: Int, fs: Float, a: Float = 1f, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
+    T(
+        s, size, fs,
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).liquid(onClick, onLong).glass()
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        a
+    )
+}
+
+@Composable
+fun IconBtn(icon: ImageVector, desc: String, onClick: () -> Unit) {
+    Box(Modifier.size(60.dp).liquid(onClick).glass(CircleShape), contentAlignment = Alignment.Center) {
+        Icon(icon, desc, tint = LocalFg.current, modifier = Modifier.size(28.dp))
+    }
+}
+
+// ---------- Root ----------
+
+@Composable
+fun Root(homeTick: Int) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val prefs = remember { ctx.getSharedPreferences("mini", Context.MODE_PRIVATE) }
     var favs by remember { mutableStateOf(prefs.getStringSet("fav", emptySet())!!.toSet()) }
     var fs by remember { mutableStateOf(prefs.getFloat("fs", 1f)) }
     var theme by remember { mutableStateOf(prefs.getInt("theme", 0)) }
     var font by remember { mutableStateOf(prefs.getInt("font", 0)) }
+    var liquid by remember { mutableStateOf(prefs.getBoolean("liquid", true)) }
     var apps by remember { mutableStateOf(loadApps(ctx)) }
-    LaunchedEffect(screen) { if (screen == "home") apps = loadApps(ctx) }
-    BackHandler(screen != "home") {
-        setScreen(when (screen) { "picker" -> "guard"; "guard" -> "settings"; else -> "home" })
+    var sub by remember { mutableStateOf("") }
+    val pager = rememberPagerState { 3 }
+
+    LaunchedEffect(homeTick) {
+        sub = ""
+        apps = loadApps(ctx)
+        if (pager.currentPage != 0) pager.animateScrollToPage(0)
+    }
+
+    val nav: (String) -> Unit = { t ->
+        when (t) {
+            "home" -> { sub = ""; scope.launch { pager.animateScrollToPage(0) } }
+            "drawer" -> { sub = ""; scope.launch { pager.animateScrollToPage(1) } }
+            "settings" -> { sub = ""; scope.launch { pager.animateScrollToPage(2) } }
+            else -> sub = t
+        }
+    }
+
+    BackHandler(sub != "" || pager.currentPage != 0) {
+        when {
+            sub == "picker" -> sub = "guard"
+            sub == "guard" -> sub = ""
+            else -> scope.launch { pager.animateScrollToPage(pager.currentPage - 1) }
+        }
     }
 
     val view = LocalView.current
@@ -181,34 +305,53 @@ fun Root(screen: String, setScreen: (String) -> Unit) {
         c.isAppearanceLightStatusBars = theme == 1
         c.isAppearanceLightNavigationBars = theme == 1
     }
+
     CompositionLocalProvider(LocalFg provides themeFg[theme], LocalFont provides fonts[font]) {
-    Box(Modifier.fillMaxSize().background(themeBg[theme]).systemBarsPadding()) {
-        when (screen) {
-            "drawer" -> Drawer(apps, favs, fs, onFav = { pkg ->
-                favs = if (pkg in favs) favs - pkg else favs + pkg
-                prefs.edit().putStringSet("fav", favs).apply()
-            }, setScreen = setScreen)
-            "guard" -> GuardScreen(prefs, fs, setScreen)
-            "picker" -> PickerScreen(apps, prefs, fs, setScreen)
-            "settings" -> SettingsScreen(prefs, fs, theme, font, setFs = {
-                fs = it
-                prefs.edit().putFloat("fs", it).apply()
-            }, setTheme = {
-                theme = it
-                prefs.edit().putInt("theme", it).apply()
-                if (prefs.getBoolean("lockbg", false)) setLockBg(ctx, themeBg[it])
-            }, setFont = {
-                font = it
-                prefs.edit().putInt("font", it).apply()
-            }, setScreen = setScreen)
-            else -> Home(apps, favs, fs, setScreen)
+        Box(Modifier.fillMaxSize().background(themeBg[theme])) {
+            if (liquid) LiquidBg(themeBlobs[theme])
+            Box(Modifier.fillMaxSize().systemBarsPadding()) {
+                when (sub) {
+                    "guard" -> GuardScreen(prefs, fs, nav)
+                    "picker" -> PickerScreen(apps, prefs, fs, nav)
+                    else -> HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+                        when (page) {
+                            0 -> Home(apps, favs, fs, nav)
+                            1 -> Drawer(apps, favs, fs, onFav = { pkg ->
+                                favs = if (pkg in favs) favs - pkg else favs + pkg
+                                prefs.edit().putStringSet("fav", favs).apply()
+                            }, nav = nav)
+                            else -> SettingsScreen(prefs, fs, theme, font, liquid,
+                                setFs = {
+                                    fs = it
+                                    prefs.edit().putFloat("fs", it).apply()
+                                },
+                                setTheme = {
+                                    theme = it
+                                    prefs.edit().putInt("theme", it).apply()
+                                    if (prefs.getBoolean("lockbg", false)) setLockBg(ctx, themeBg[it])
+                                },
+                                setFont = {
+                                    font = it
+                                    prefs.edit().putInt("font", it).apply()
+                                },
+                                setLiquid = {
+                                    liquid = it
+                                    prefs.edit().putBoolean("liquid", it).apply()
+                                },
+                                nav = nav
+                            )
+                        }
+                    }
+                }
+            }
         }
-    }
     }
 }
 
+// ---------- Home ----------
+
 @Composable
-fun Home(apps: List<AppItem>, favs: Set<String>, fs: Float, setScreen: (String) -> Unit) {
+fun Home(apps: List<AppItem>, favs: Set<String>, fs: Float, nav: (String) -> Unit) {
     val ctx = LocalContext.current
     val fg = LocalFg.current
     val now by produceState(initialValue = Date()) {
@@ -216,8 +359,9 @@ fun Home(apps: List<AppItem>, favs: Set<String>, fs: Float, setScreen: (String) 
     }
     val cal = Calendar.getInstance().apply { time = now }
     val frac = (cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)) / 1440f
-    val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
-    val date = SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(now)
+    val time = SimpleDateFormat("h:mm", Locale.ENGLISH).format(now)
+    val ampm = SimpleDateFormat("a", Locale.ENGLISH).format(now).uppercase()
+    val date = SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH).format(now)
     val favApps = apps.filter { it.pkg in favs }
 
     Column(
@@ -225,27 +369,22 @@ fun Home(apps: List<AppItem>, favs: Set<String>, fs: Float, setScreen: (String) 
             .fillMaxSize()
             .pointerInput(Unit) { detectTapGestures(onDoubleTap = { lockScreen(ctx) }) }
             .pointerInput(Unit) {
-                var dx = 0f
                 var dy = 0f
-                detectDragGestures(
-                    onDragStart = { dx = 0f; dy = 0f },
+                detectVerticalDragGestures(
+                    onDragStart = { dy = 0f },
                     onDragEnd = {
-                        if (abs(dy) > abs(dx)) {
-                            if (dy < -150) setScreen("drawer")
-                            else if (dy > 150) expandNotifications(ctx)
-                        } else if (dx < -150) setScreen("settings")
+                        if (dy < -150) nav("drawer") else if (dy > 150) expandNotifications(ctx)
                     }
                 ) { change, d ->
                     change.consume()
-                    dx += d.x
                     dy += d.y
                 }
             }
             .padding(24.dp)
     ) {
-        Spacer(Modifier.height(40.dp))
+        Spacer(Modifier.height(32.dp))
         Box(
-            Modifier.align(Alignment.CenterHorizontally).size(220.dp),
+            Modifier.align(Alignment.CenterHorizontally).size(230.dp).glass(CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Canvas(Modifier.fillMaxSize()) {
@@ -254,41 +393,41 @@ fun Home(apps: List<AppItem>, favs: Set<String>, fs: Float, setScreen: (String) 
                     startAngle = -90f,
                     sweepAngle = 360f * frac,
                     useCenter = false,
-                    topLeft = Offset(6f, 6f),
-                    size = Size(size.width - 12f, size.height - 12f),
+                    topLeft = Offset(10f, 10f),
+                    size = Size(size.width - 20f, size.height - 20f),
                     style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                 )
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 T(time, 56, fs)
-                T(date, 15, fs)
+                T(ampm, 16, fs, a = 0.8f)
+                T(date, 14, fs, a = 0.8f)
             }
         }
         Spacer(Modifier.weight(1f))
         if (favApps.isEmpty()) {
-            T("Swipe up: apps. App par long-press: home par jodo", 14, fs, a = 0.5f)
+            T("Swipe left: apps. App par long-press: home par jodo", 14, fs, a = 0.5f)
         }
-        favApps.forEach {
-            T(it.label, 28, fs, Modifier.clickable { launchPkg(ctx, it.pkg) }.padding(vertical = 12.dp))
-        }
-        Spacer(Modifier.height(24.dp))
+        favApps.forEach { GlassRow(it.label, 26, fs) { launchPkg(ctx, it.pkg) } }
+        Spacer(Modifier.height(20.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            T("Phone", 20, fs, Modifier.clickable { go(ctx, Intent(Intent.ACTION_DIAL)) }.padding(8.dp))
-            T("Camera", 20, fs, Modifier.clickable {
+            IconBtn(Icons.Filled.Phone, "Phone") { go(ctx, Intent(Intent.ACTION_DIAL)) }
+            IconBtn(Icons.Filled.CameraAlt, "Camera") {
                 go(ctx, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
-            }.padding(8.dp))
+            }
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+// ---------- App list ----------
+
 @Composable
 fun Drawer(
     apps: List<AppItem>,
     favs: Set<String>,
     fs: Float,
     onFav: (String) -> Unit,
-    setScreen: (String) -> Unit
+    nav: (String) -> Unit
 ) {
     val ctx = LocalContext.current
     val fg = LocalFg.current
@@ -314,77 +453,97 @@ fun Drawer(
             if (idx >= 0) scope.launch { state.scrollToItem(idx) }
         }
     }
+    val jumpNow by rememberUpdatedState(jump)
 
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(12.dp).glass(RoundedCornerShape(30.dp))
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.weight(1f)) {
+            Box(Modifier.weight(1f)) {
+                if (q.isEmpty()) T("Search apps", 20, fs, a = 0.4f)
                 BasicTextField(
                     value = q,
                     onValueChange = { q = it },
                     singleLine = true,
-                    textStyle = TextStyle(color = fg, fontSize = (22 * fs).sp, fontFamily = LocalFont.current),
+                    textStyle = TextStyle(color = fg, fontSize = (20 * fs).sp, fontFamily = LocalFont.current),
                     cursorBrush = SolidColor(fg),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Box(Modifier.fillMaxWidth().height(2.dp).background(fg))
             }
-            T("⚙", 28, fs, Modifier.clickable { setScreen("settings") }.padding(start = 16.dp))
+            Icon(Icons.Filled.Search, "Search", tint = fg)
+            Spacer(Modifier.width(14.dp))
+            Icon(
+                Icons.Filled.Settings, "Settings", tint = fg,
+                modifier = Modifier.clickable { nav("settings") }
+            )
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
-            LazyColumn(state = state, contentPadding = PaddingValues(end = 40.dp)) {
+            LazyColumn(
+                state = state,
+                contentPadding = PaddingValues(start = 12.dp, end = 48.dp, bottom = 12.dp)
+            ) {
                 items(list, key = { it.pkg }) { app ->
                     val isFav = app.pkg in favs
-                    T(
-                        app.label + if (isFav) "  ★" else "", 26, fs,
-                        Modifier.fillMaxWidth().combinedClickable(
-                            onClick = { launchPkg(ctx, app.pkg) },
-                            onLongClick = {
-                                onFav(app.pkg)
-                                Toast.makeText(
-                                    ctx,
-                                    if (isFav) "Home se hataya" else "Home par joda",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        ).padding(horizontal = 16.dp, vertical = 14.dp)
-                    )
+                    GlassRow(
+                        app.label + if (isFav) "  \u2605" else "", 24, fs,
+                        onLong = {
+                            onFav(app.pkg)
+                            Toast.makeText(
+                                ctx,
+                                if (isFav) "Home se hataya" else "Home par joda",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    ) { launchPkg(ctx, app.pkg) }
                 }
             }
-            Column(
+            Box(
                 Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = 6.dp)
+                    .fillMaxHeight()
+                    .width(40.dp)
                     .onSizeChanged { h = it.height }
-                    .pointerInput(letters) { detectTapGestures { jump(it.y) } }
-                    .pointerInput(letters) { detectVerticalDragGestures { c, _ -> jump(c.position.y) } },
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .pointerInput(Unit) { detectTapGestures { jumpNow(it.y) } }
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragStart = { jumpNow(it.y) }
+                        ) { c, _ -> jumpNow(c.position.y) }
+                    }
             ) {
-                letters.forEach { T(it.toString(), 12, fs) }
+                Column(
+                    Modifier.fillMaxSize().padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.SpaceEvenly,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    letters.forEach { T(it.toString(), 12, fs) }
+                }
             }
         }
     }
 }
 
+// ---------- Settings ----------
+
 @Composable
 fun SettingsScreen(
-    prefs: SharedPreferences, fs: Float, theme: Int, font: Int,
+    prefs: SharedPreferences, fs: Float, theme: Int, font: Int, liquid: Boolean,
     setFs: (Float) -> Unit, setTheme: (Int) -> Unit, setFont: (Int) -> Unit,
-    setScreen: (String) -> Unit
+    setLiquid: (Boolean) -> Unit, nav: (String) -> Unit
 ) {
     val ctx = LocalContext.current
     var mono by remember { mutableStateOf(prefs.getBoolean("mono", false)) }
     var lockBg by remember { mutableStateOf(prefs.getBoolean("lockbg", false)) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        T("\u2190  Settings", 26, fs, Modifier.clickable { setScreen("home") }.padding(vertical = 12.dp))
-        T("Color theme: ${themeNames[theme]}", 22, fs,
-            Modifier.clickable { setTheme((theme + 1) % themeNames.size) }.padding(vertical = 14.dp))
-        T("Font: ${fontNames[font]}", 22, fs,
-            Modifier.clickable { setFont((font + 1) % fontNames.size) }.padding(vertical = 14.dp))
-        T("Font size", 22, fs, Modifier.padding(top = 10.dp))
-        Slider(value = fs, onValueChange = setFs, valueRange = 0.8f..1.4f)
+        T("Settings", 28, fs, Modifier.padding(vertical = 12.dp))
+        GlassRow("Color theme: ${themeNames[theme]}", 20, fs) { setTheme((theme + 1) % themeNames.size) }
+        GlassRow("Font: ${fontNames[font]}", 20, fs) { setFont((font + 1) % fontNames.size) }
+        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).glass().padding(horizontal = 18.dp, vertical = 10.dp)) {
+            T("Font size", 20, fs)
+            Slider(value = fs, onValueChange = setFs, valueRange = 0.8f..1.4f)
+        }
+        Sw("Liquid background", liquid, fs, setLiquid)
         Sw("Lock screen background match", lockBg, fs) {
             lockBg = it
             prefs.edit().putBoolean("lockbg", it).apply()
@@ -396,36 +555,40 @@ fun SettingsScreen(
                 prefs.edit().putBoolean("mono", on).apply()
             }
         }
-        T("Focus & Blocking", 22, fs, Modifier.clickable { setScreen("guard") }.padding(vertical = 16.dp))
-        T("Default launcher chuno", 22, fs, Modifier.clickable {
-            go(ctx, Intent(Settings.ACTION_HOME_SETTINGS))
-        }.padding(vertical = 16.dp))
-        T("Device settings", 22, fs, Modifier.clickable {
-            go(ctx, Intent(Settings.ACTION_SETTINGS))
-        }.padding(vertical = 16.dp))
+        GlassRow("Focus & Blocking", 20, fs) { nav("guard") }
+        GlassRow("Default launcher chuno", 20, fs) { go(ctx, Intent(Settings.ACTION_HOME_SETTINGS)) }
+        GlassRow("Device settings", 20, fs) { go(ctx, Intent(Settings.ACTION_SETTINGS)) }
     }
 }
 
 @Composable
 fun Sw(label: String, on: Boolean, fs: Float, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        T(label, 20, fs, Modifier.weight(1f))
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).glass()
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        T(label, 18, fs, Modifier.weight(1f))
         Switch(checked = on, onCheckedChange = onChange)
     }
 }
 
 @Composable
 fun Step(label: String, v: Int, lo: Int, hi: Int, step: Int, fs: Float, set: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).glass()
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         T(label, 18, fs, Modifier.weight(1f))
-        T("\u2212", 28, fs, Modifier.clickable { if (v - step >= lo) set(v - step) }.padding(horizontal = 16.dp))
+        T("\u2212", 28, fs, Modifier.clickable { if (v - step >= lo) set(v - step) }.padding(horizontal = 14.dp))
         T("$v", 20, fs)
-        T("+", 28, fs, Modifier.clickable { if (v + step <= hi) set(v + step) }.padding(horizontal = 16.dp))
+        T("+", 28, fs, Modifier.clickable { if (v + step <= hi) set(v + step) }.padding(horizontal = 14.dp))
     }
 }
 
 @Composable
-fun GuardScreen(prefs: SharedPreferences, fs: Float, setScreen: (String) -> Unit) {
+fun GuardScreen(prefs: SharedPreferences, fs: Float, nav: (String) -> Unit) {
     val ctx = LocalContext.current
     val tick by produceState(initialValue = 0) { while (true) { delay(1000); value += 1 } }
     val active = remember(tick) { GuardService.inst != null }
@@ -436,6 +599,8 @@ fun GuardScreen(prefs: SharedPreferences, fs: Float, setScreen: (String) -> Unit
     var sStart by remember { mutableStateOf(prefs.getInt("sch_start", 22)) }
     var sEnd by remember { mutableStateOf(prefs.getInt("sch_end", 6)) }
     var until by remember { mutableStateOf(prefs.getLong("block_until", 0L)) }
+    var nfOn by remember { mutableStateOf(prefs.getBoolean("nf_on", false)) }
+    var idOn by remember { mutableStateOf(prefs.getBoolean("idlog", false)) }
     val nApps = prefs.getStringSet("bl_apps", emptySet())!!.size
     val left = until - System.currentTimeMillis() + tick * 0
     val setUntil = { min: Int ->
@@ -444,38 +609,36 @@ fun GuardScreen(prefs: SharedPreferences, fs: Float, setScreen: (String) -> Unit
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        T("\u2190  Focus & Blocking", 26, fs, Modifier.clickable { setScreen("settings") }.padding(vertical = 12.dp))
-        T(
-            if (active) "Service chalu hai \u2713" else "Service band hai. Tap karke Accessibility mein chalu karo",
-            16, fs,
-            Modifier.clickable { go(ctx, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }.padding(vertical = 12.dp),
-            a = if (active) 0.6f else 1f
-        )
-        T("Distracting apps chuno ($nApps)", 22, fs, Modifier.clickable { setScreen("picker") }.padding(vertical = 14.dp))
+        GlassRow("\u2190  Focus & Blocking", 22, fs) { nav("settings") }
+        GlassRow(
+            if (active) "Service chalu hai \u2713" else "Service band hai. Tap karke chalu karo",
+            16, fs, a = if (active) 0.7f else 1f
+        ) { go(ctx, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        GlassRow("Distracting apps chuno ($nApps)", 20, fs) { nav("picker") }
 
-        T(if (left > 0) "Block now: ${left / 60000 + 1} min baki" else "Block now", 22, fs, Modifier.padding(top = 14.dp))
-        Row(Modifier.padding(vertical = 8.dp)) {
+        T(if (left > 0) "Block now: ${left / 60000 + 1} min baki" else "Block now", 20, fs, Modifier.padding(top = 14.dp, bottom = 6.dp))
+        Row {
             listOf(30 to "30 min", 60 to "1 hr", 120 to "2 hr", 0 to "Off").forEach { (m, l) ->
-                T(l, 18, fs, Modifier.clickable { setUntil(m) }.padding(end = 20.dp))
+                T(
+                    l, 16, fs,
+                    Modifier.padding(end = 8.dp).liquid({ setUntil(m) })
+                        .glass(RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 10.dp)
+                )
             }
         }
-
+        Spacer(Modifier.height(8.dp))
         Sw("Blocking schedule", schOn, fs) { schOn = it; prefs.edit().putBoolean("sch_on", it).apply() }
         Step("Shuru (ghanta)", sStart, 0, 23, 1, fs) { sStart = it; prefs.edit().putInt("sch_start", it).apply() }
         Step("Khatam (ghanta)", sEnd, 0, 23, 1, fs) { sEnd = it; prefs.edit().putInt("sch_end", it).apply() }
-
         Sw("Short videos block", shortOn, fs) { shortOn = it; prefs.edit().putBoolean("short_on", it).apply() }
         Sw("In-app time reminder", remOn, fs) { remOn = it; prefs.edit().putBoolean("rem_on", it).apply() }
         Step("Har kitne min baad", remMin, 5, 60, 5, fs) { remMin = it; prefs.edit().putInt("rem_min", it).apply() }
-
-        var nfOn by remember { mutableStateOf(prefs.getBoolean("nf_on", false)) }
-        var idOn by remember { mutableStateOf(prefs.getBoolean("idlog", false)) }
         Sw("Notification filter (distracting apps)", nfOn, fs) { nfOn = it; prefs.edit().putBoolean("nf_on", it).apply() }
-        T("Notification access chalu karo", 16, fs, Modifier.clickable {
+        GlassRow("Notification access chalu karo", 16, fs, a = 0.8f) {
             go(ctx, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        }.padding(vertical = 10.dp), a = 0.7f)
+        }
         Sw("ID finder (Facebook/Snapchat ke liye)", idOn, fs) { idOn = it; prefs.edit().putBoolean("idlog", it).apply() }
-        T("Seen IDs copy karo", 16, fs, Modifier.clickable {
+        GlassRow("Seen IDs copy karo", 16, fs, a = 0.8f) {
             val txt = GuardService.seen.keys.toList().takeLast(120).joinToString("\n")
             if (txt.isEmpty()) {
                 Toast.makeText(ctx, "Abhi koi ID nahi mili", Toast.LENGTH_SHORT).show()
@@ -484,26 +647,22 @@ fun GuardScreen(prefs: SharedPreferences, fs: Float, setScreen: (String) -> Unit
                     .setPrimaryClip(ClipData.newPlainText("ids", txt))
                 Toast.makeText(ctx, "IDs copy ho gaye", Toast.LENGTH_SHORT).show()
             }
-        }.padding(vertical = 10.dp), a = 0.7f)
+        }
     }
 }
 
 @Composable
-fun PickerScreen(apps: List<AppItem>, prefs: SharedPreferences, fs: Float, setScreen: (String) -> Unit) {
+fun PickerScreen(apps: List<AppItem>, prefs: SharedPreferences, fs: Float, nav: (String) -> Unit) {
     var sel by remember { mutableStateOf(prefs.getStringSet("bl_apps", emptySet())!!.toSet()) }
-    Column(Modifier.fillMaxSize()) {
-        T("\u2190  Distracting apps", 26, fs, Modifier.clickable { setScreen("guard") }.padding(16.dp))
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        GlassRow("\u2190  Distracting apps", 22, fs) { nav("guard") }
         LazyColumn {
             items(apps, key = { it.pkg }) { a ->
                 val on = a.pkg in sel
-                T(
-                    (if (on) "\u2713  " else "     ") + a.label, 22, fs,
-                    Modifier.fillMaxWidth().clickable {
-                        sel = if (on) sel - a.pkg else sel + a.pkg
-                        prefs.edit().putStringSet("bl_apps", sel).apply()
-                    }.padding(horizontal = 16.dp, vertical = 12.dp),
-                    a = if (on) 1f else 0.7f
-                )
+                GlassRow((if (on) "\u2713  " else "     ") + a.label, 20, fs, a = if (on) 1f else 0.65f) {
+                    sel = if (on) sel - a.pkg else sel + a.pkg
+                    prefs.edit().putStringSet("bl_apps", sel).apply()
+                }
             }
         }
     }
