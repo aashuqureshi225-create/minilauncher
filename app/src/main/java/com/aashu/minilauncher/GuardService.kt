@@ -67,6 +67,7 @@ class GuardService : AccessibilityService() {
         Toast.makeText(applicationContext, s, Toast.LENGTH_SHORT).show()
 
     private fun blockActive(now: Long): Boolean {
+        if (prefs.getBoolean("focus_on", false)) return true
         if (now < prefs.getLong("block_until", 0L)) return true
         if (!prefs.getBoolean("sch_on", false)) return false
         val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
