@@ -263,6 +263,7 @@ fun IconBtn(icon: ImageVector, desc: String, onClick: () -> Unit) {
 // ---------- Root ----------
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun Root(homeTick: Int) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
