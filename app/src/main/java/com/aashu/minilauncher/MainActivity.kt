@@ -80,6 +80,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import android.app.AppOpsManager
+import android.app.usage.UsageStatsManager
+import android.net.Uri
+import android.os.Process
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -113,8 +120,9 @@ val themeBlobs = listOf(
     listOf(Color(0xFFFFB000), Color(0xFFFF6A00), Color(0xFFFFD866)),
     listOf(Color(0xFF33FF77), Color(0xFF00C2A8), Color(0xFF7CFF00))
 )
-val fonts = listOf(FontFamily.Default, FontFamily.Serif, FontFamily.Monospace, FontFamily.Cursive)
-val fontNames = listOf("Default", "Serif", "Mono", "Cursive")
+val fonts = listOf(FontFamily.Monospace, FontFamily.Default, FontFamily.Serif, FontFamily.Cursive)
+val fontNames = listOf("Nothing mono", "Default", "Serif", "Cursive")
+val NothingRed = Color(0xFFD71921)
 
 fun setLockBg(ctx: Context, c: Color) {
     try {
@@ -260,6 +268,208 @@ fun IconBtn(icon: ImageVector, desc: String, onClick: () -> Unit) {
     }
 }
 
+// ---------- Nothing-style helpers ----------
+
+fun openGemini(ctx: Context) {
+    val i = ctx.packageManager.getLaunchIntentForPackage("com.google.android.apps.bard")
+        ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://gemini.google.com/app"))
+    go(ctx, i)
+}
+
+fun hasUsage(ctx: Context): Boolean {
+    val ao = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+    val mode = if (Build.VERSION.SDK_INT >= 29)
+        ao.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.packageName)
+    else
+        @Suppress("DEPRECATION")
+        ao.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.packageName)
+    return mode == AppOpsManager.MODE_ALLOWED
+}
+
+fun recentApps(ctx: Context, apps: List<AppItem>): List<Pair<AppItem, Long>> {
+    val um = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+    val now = System.currentTimeMillis()
+    val st = um.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 3 * 86_400_000L, now)
+        ?: return emptyList()
+    val map = apps.associateBy { it.pkg }
+    return st.filter { it.lastTimeUsed > 0 && it.packageName in map }
+        .sortedByDescending { it.lastTimeUsed }
+        .distinctBy { it.packageName }
+        .take(15)
+        .map { map[it.packageName]!! to it.lastTimeUsed }
+}
+
+fun ago(t: Long): String {
+    val m = (System.currentTimeMillis() - t) / 60000
+    return if (m < 1) "now" else if (m < 60) "${m}m" else if (m < 1440) "${m / 60}h" else "${m / 1440}d"
+}
+
+val glyphs = mapOf(
+    '0' to listOf("01110", "10001", "10011", "10101", "11001", "10001", "01110"),
+    '1' to listOf("00100", "01100", "00100", "00100", "00100", "00100", "01110"),
+    '2' to listOf("01110", "10001", "00001", "00010", "00100", "01000", "11111"),
+    '3' to listOf("11110", "00001", "00001", "01110", "00001", "00001", "11110"),
+    '4' to listOf("00010", "00110", "01010", "10010", "11111", "00010", "00010"),
+    '5' to listOf("11111", "10000", "11110", "00001", "00001", "10001", "01110"),
+    '6' to listOf("00110", "01000", "10000", "11110", "10001", "10001", "01110"),
+    '7' to listOf("11111", "00001", "00010", "00100", "01000", "01000", "01000"),
+    '8' to listOf("01110", "10001", "10001", "01110", "10001", "10001", "01110"),
+    '9' to listOf("01110", "10001", "10001", "01111", "00001", "00010", "01100"),
+    ':' to listOf("0", "0", "1", "0", "1", "0", "0")
+)
+
+@Composable
+fun DotClock(text: String, modifier: Modifier = Modifier) {
+    val fg = LocalFg.current
+    val cols = text.sumOf { (glyphs[it]?.first()?.length ?: 0) + 1 } - 1
+    Canvas(modifier.fillMaxWidth().aspectRatio(cols / 7f)) {
+        val cell = size.width / cols
+        var x = 0
+        text.forEach { ch ->
+            val g = glyphs[ch] ?: return@forEach
+            for (r in 0 until 7) {
+                for (c in g[r].indices) {
+                    val on = g[r][c] == '1'
+                    drawCircle(
+                        if (on) fg else fg.copy(alpha = 0.09f),
+                        radius = cell * 0.36f,
+                        center = Offset((x + c + 0.5f) * cell, (r + 0.5f) * cell)
+                    )
+                }
+            }
+            x += g[0].length + 1
+        }
+    }
+}
+
+@Composable
+fun DotBar(hour: Int) {
+    val fg = LocalFg.current
+    Canvas(Modifier.fillMaxWidth().height(10.dp)) {
+        val step = size.width / 24f
+        for (i in 0 until 24) {
+            val c = when {
+                i == hour -> NothingRed
+                i < hour -> fg
+                else -> fg.copy(alpha = 0.15f)
+            }
+            drawCircle(c, radius = step * 0.22f, center = Offset((i + 0.5f) * step, size.height / 2))
+        }
+    }
+}
+
+@Composable
+fun ListRow(
+    label: String, fs: Float, fav: Boolean = false, trailing: String? = null,
+    onLong: (() -> Unit)? = null, onClick: () -> Unit
+) {
+    val fg = LocalFg.current
+    Column(Modifier.fillMaxWidth().liquid(onClick, onLong)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (fav) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(NothingRed))
+                Spacer(Modifier.width(10.dp))
+            }
+            T(label, 22, fs, Modifier.weight(1f))
+            if (trailing != null) T(trailing, 14, fs, a = 0.5f)
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(fg.copy(alpha = 0.1f)))
+    }
+}
+
+@Composable
+fun LetterIndex(letters: List<Char>, fs: Float, onPick: (Int) -> Unit, modifier: Modifier) {
+    val n = letters.size
+    if (n == 0) return
+    var touching by remember { mutableStateOf(false) }
+    var y by remember { mutableStateOf(0f) }
+    var h by remember { mutableStateOf(1) }
+    val active by animateFloatAsState(if (touching) 1f else 0f, spring(stiffness = 250f), label = "idx")
+    val bulge = with(LocalDensity.current) { 46.dp.toPx() }
+    val pickNow by rememberUpdatedState(onPick)
+    val sel = if (touching) ((y / h) * n).toInt().coerceIn(0, n - 1) else -1
+    val fg = LocalFg.current
+
+    Column(
+        modifier
+            .onSizeChanged { h = it.height }
+            .pointerInput(n) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    touching = true
+                    y = down.position.y
+                    pickNow(((y / h) * n).toInt().coerceIn(0, n - 1))
+                    var go = true
+                    while (go) {
+                        val ev = awaitPointerEvent()
+                        val c = ev.changes.first()
+                        if (c.pressed) {
+                            y = c.position.y
+                            pickNow(((y / h) * n).toInt().coerceIn(0, n - 1))
+                            c.consume()
+                        } else go = false
+                    }
+                    touching = false
+                }
+            },
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        letters.forEachIndexed { i, ch ->
+            Box(
+                Modifier.weight(1f).fillMaxWidth().graphicsLayer {
+                    val cy = (i + 0.5f) * h / n
+                    val d = (cy - y) / (h / 6f)
+                    val w = kotlin.math.exp(-d * d) * active
+                    translationX = -bulge * w
+                    val s = 1f + 1.1f * w
+                    scaleX = s
+                    scaleY = s
+                },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    ch.toString(),
+                    color = if (i == sel) NothingRed else fg.copy(alpha = 0.8f),
+                    fontSize = (12 * fs).sp, fontFamily = LocalFont.current
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun RecentsScreen(apps: List<AppItem>, active: Boolean, fs: Float, nav: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val data by produceState(initialValue = Pair(true, emptyList<Pair<AppItem, Long>>()), apps, active) {
+        while (true) {
+            if (active) {
+                val ok = hasUsage(ctx)
+                value = Pair(ok, if (ok) recentApps(ctx, apps) else emptyList())
+            }
+            delay(2500)
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Row(Modifier.padding(vertical = 22.dp, horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(NothingRed))
+            Spacer(Modifier.width(10.dp))
+            T("RECENT", 16, fs, a = 0.85f)
+        }
+        if (!data.first) {
+            GlassRow("Usage access chalu karo (recent apps ke liye)", 16, fs) {
+                go(ctx, Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            }
+        } else if (data.second.isEmpty()) {
+            T("Abhi koi recent app nahi", 16, fs, Modifier.padding(8.dp), 0.5f)
+        }
+        LazyColumn {
+            items(data.second, key = { it.first.pkg }) { pr ->
+                ListRow(pr.first.label, fs, trailing = ago(pr.second)) { launchPkg(ctx, pr.first.pkg) }
+            }
+        }
+    }
+}
+
 // ---------- Root ----------
 
 @Composable
@@ -275,28 +485,29 @@ fun Root(homeTick: Int) {
     var liquid by remember { mutableStateOf(prefs.getBoolean("liquid", true)) }
     var apps by remember { mutableStateOf(loadApps(ctx)) }
     var sub by remember { mutableStateOf("") }
-    val pager = rememberPagerState { 3 }
+    val pager = rememberPagerState(initialPage = 1) { 4 }
 
     LaunchedEffect(homeTick) {
         sub = ""
         apps = loadApps(ctx)
-        if (pager.currentPage != 0) pager.animateScrollToPage(0)
+        if (pager.currentPage != 1) pager.animateScrollToPage(1)
     }
 
     val nav: (String) -> Unit = { t ->
         when (t) {
-            "home" -> { sub = ""; scope.launch { pager.animateScrollToPage(0) } }
-            "drawer" -> { sub = ""; scope.launch { pager.animateScrollToPage(1) } }
-            "settings" -> { sub = ""; scope.launch { pager.animateScrollToPage(2) } }
+            "recents" -> { sub = ""; scope.launch { pager.animateScrollToPage(0) } }
+            "home" -> { sub = ""; scope.launch { pager.animateScrollToPage(1) } }
+            "drawer" -> { sub = ""; scope.launch { pager.animateScrollToPage(2) } }
+            "settings" -> { sub = ""; scope.launch { pager.animateScrollToPage(3) } }
             else -> sub = t
         }
     }
 
-    BackHandler(sub != "" || pager.currentPage != 0) {
+    BackHandler(sub != "" || pager.currentPage != 1) {
         when {
             sub == "picker" -> sub = "guard"
             sub == "guard" -> sub = ""
-            else -> scope.launch { pager.animateScrollToPage(pager.currentPage - 1) }
+            else -> scope.launch { pager.animateScrollToPage(if (pager.currentPage == 0) 1 else pager.currentPage - 1) }
         }
     }
 
@@ -316,8 +527,9 @@ fun Root(homeTick: Int) {
                     "picker" -> PickerScreen(apps, prefs, fs, nav)
                     else -> HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
                         when (page) {
-                            0 -> Home(apps, favs, fs, nav)
-                            1 -> Drawer(apps, favs, fs, onFav = { pkg ->
+                            0 -> RecentsScreen(apps, pager.currentPage == 0, fs, nav)
+                            1 -> Home(apps, favs, fs, nav)
+                            2 -> Drawer(apps, favs, fs, onFav = { pkg ->
                                 favs = if (pkg in favs) favs - pkg else favs + pkg
                                 prefs.edit().putStringSet("fav", favs).apply()
                             }, nav = nav)
@@ -354,15 +566,13 @@ fun Root(homeTick: Int) {
 @Composable
 fun Home(apps: List<AppItem>, favs: Set<String>, fs: Float, nav: (String) -> Unit) {
     val ctx = LocalContext.current
-    val fg = LocalFg.current
     val now by produceState(initialValue = Date()) {
         while (true) { value = Date(); delay(10_000) }
     }
-    val cal = Calendar.getInstance().apply { time = now }
-    val frac = (cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)) / 1440f
+    val hour = Calendar.getInstance().apply { time = now }.get(Calendar.HOUR_OF_DAY)
     val time = SimpleDateFormat("h:mm", Locale.ENGLISH).format(now)
     val ampm = SimpleDateFormat("a", Locale.ENGLISH).format(now).uppercase()
-    val date = SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH).format(now)
+    val date = SimpleDateFormat("EEE, d MMM", Locale.ENGLISH).format(now).uppercase()
     val favApps = apps.filter { it.pkg in favs }
 
     Column(
@@ -374,7 +584,7 @@ fun Home(apps: List<AppItem>, favs: Set<String>, fs: Float, nav: (String) -> Uni
                 detectVerticalDragGestures(
                     onDragStart = { dy = 0f },
                     onDragEnd = {
-                        if (dy < -150) nav("drawer") else if (dy > 150) expandNotifications(ctx)
+                        if (dy < -150) openGemini(ctx) else if (dy > 150) expandNotifications(ctx)
                     }
                 ) { change, d ->
                     change.consume()
@@ -383,33 +593,23 @@ fun Home(apps: List<AppItem>, favs: Set<String>, fs: Float, nav: (String) -> Uni
             }
             .padding(24.dp)
     ) {
-        Spacer(Modifier.height(32.dp))
-        Box(
-            Modifier.align(Alignment.CenterHorizontally).size(230.dp).glass(CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                drawArc(
-                    color = fg,
-                    startAngle = -90f,
-                    sweepAngle = 360f * frac,
-                    useCenter = false,
-                    topLeft = Offset(10f, 10f),
-                    size = Size(size.width - 20f, size.height - 20f),
-                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                T(time, 56, fs)
-                T(ampm, 16, fs, a = 0.8f)
-                T(date, 14, fs, a = 0.8f)
-            }
+        Spacer(Modifier.height(28.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(NothingRed))
+            Spacer(Modifier.width(10.dp))
+            T(date, 14, fs, Modifier.weight(1f), 0.85f)
+            T(ampm, 14, fs, a = 0.85f)
         }
+        Spacer(Modifier.height(18.dp))
+        DotClock(time)
+        Spacer(Modifier.height(18.dp))
+        DotBar(hour)
         Spacer(Modifier.weight(1f))
         if (favApps.isEmpty()) {
-            T("Swipe left: apps. App par long-press: home par jodo", 14, fs, a = 0.5f)
+            T("Right: recent  |  Left: apps  |  Up: Gemini", 13, fs, a = 0.5f)
+            T("App par long-press: home par jodo", 13, fs, a = 0.5f)
         }
-        favApps.forEach { GlassRow(it.label, 26, fs) { launchPkg(ctx, it.pkg) } }
+        favApps.forEach { GlassRow(it.label, 24, fs) { launchPkg(ctx, it.pkg) } }
         Spacer(Modifier.height(20.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             IconBtn(Icons.Filled.Phone, "Phone") { go(ctx, Intent(Intent.ACTION_DIAL)) }
@@ -445,16 +645,11 @@ fun Drawer(
     }
 
     val state = rememberLazyListState()
-    val letters = list.map { it.label.first().uppercaseChar() }.distinct()
-    var h by remember { mutableStateOf(1) }
-    val jump: (Float) -> Unit = { y ->
-        if (letters.isNotEmpty()) {
-            val i = ((y / h) * letters.size).toInt().coerceIn(0, letters.size - 1)
-            val idx = list.indexOfFirst { it.label.first().uppercaseChar() == letters[i] }
-            if (idx >= 0) scope.launch { state.scrollToItem(idx) }
-        }
+    val letters = list.mapNotNull { it.label.firstOrNull()?.uppercaseChar() }.distinct()
+    val pick: (Int) -> Unit = { i ->
+        val idx = list.indexOfFirst { it.label.firstOrNull()?.uppercaseChar() == letters[i] }
+        if (idx >= 0) scope.launch { state.scrollToItem(idx) }
     }
-    val jumpNow by rememberUpdatedState(jump)
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -483,12 +678,12 @@ fun Drawer(
         Box(Modifier.fillMaxWidth().weight(1f)) {
             LazyColumn(
                 state = state,
-                contentPadding = PaddingValues(start = 12.dp, end = 48.dp, bottom = 12.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 52.dp, bottom = 12.dp)
             ) {
                 items(list, key = { it.pkg }) { app ->
                     val isFav = app.pkg in favs
-                    GlassRow(
-                        app.label + if (isFav) "  \u2605" else "", 24, fs,
+                    ListRow(
+                        app.label, fs, fav = isFav,
                         onLong = {
                             onFav(app.pkg)
                             Toast.makeText(
@@ -500,27 +695,10 @@ fun Drawer(
                     ) { launchPkg(ctx, app.pkg) }
                 }
             }
-            Box(
-                Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .width(40.dp)
-                    .onSizeChanged { h = it.height }
-                    .pointerInput(Unit) { detectTapGestures { jumpNow(it.y) } }
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onDragStart = { jumpNow(it.y) }
-                        ) { c, _ -> jumpNow(c.position.y) }
-                    }
-            ) {
-                Column(
-                    Modifier.fillMaxSize().padding(vertical = 8.dp),
-                    verticalArrangement = Arrangement.SpaceEvenly,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    letters.forEach { T(it.toString(), 12, fs) }
-                }
-            }
+            LetterIndex(
+                letters, fs, onPick = pick,
+                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(44.dp).padding(vertical = 8.dp)
+            )
         }
     }
 }
