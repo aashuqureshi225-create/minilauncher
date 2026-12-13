@@ -378,7 +378,7 @@ fun Home(apps: List<AppItem>, favs: Set<String>, fs: Float, nav: (String) -> Uni
                     }
                 ) { change, d ->
                     change.consume()
-                    dy += d.y
+                    dy += d
                 }
             }
             .padding(24.dp)
