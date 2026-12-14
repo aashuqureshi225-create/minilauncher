@@ -107,6 +107,14 @@ import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import androidx.compose.ui.unit.Dp
+import androidx.core.graphics.drawable.toBitmap
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -131,7 +139,7 @@ data class AppItem(val label: String, val pkg: String)
 
 val LocalFg = compositionLocalOf { Color.White }
 val LocalFont = compositionLocalOf<FontFamily> { FontFamily.Default }
-val themeBg = listOf(Color(0xFF0E0F11), Color.White, Color(0xFF0E0F11), Color(0xFF0E0F11))
+val themeBg = listOf(Color.Black, Color.White, Color.Black, Color.Black)
 val themeFg = listOf(Color(0xFFF2F3F5), Color(0xFF111111), Color(0xFFFFB000), Color(0xFF33FF77))
 val themeNames = listOf("Dark grey", "White", "Amber", "Green")
 val themeBlobs = listOf(
@@ -191,12 +199,18 @@ fun launchPkg(ctx: Context, pkg: String) {
     ctx.packageManager.getLaunchIntentForPackage(pkg)?.let { go(ctx, it) }
 }
 
+fun adminComp(ctx: Context) = ComponentName(ctx, LockAdmin::class.java)
+
 fun lockScreen(ctx: Context) {
     val s = GuardService.inst
+    val dpm = ctx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     if (s != null && Build.VERSION.SDK_INT >= 28) {
         s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
+    } else if (dpm.isAdminActive(adminComp(ctx))) {
+        dpm.lockNow()
     } else {
-        Toast.makeText(ctx, "Settings > Focus & Blocking mein service chalu karo", Toast.LENGTH_LONG).show()
+        Toast.makeText(ctx, "Lock ke liye Accessibility ya Device admin chalu karo", Toast.LENGTH_LONG).show()
+        go(ctx, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
 }
 
@@ -220,8 +234,12 @@ fun Modifier.glass(shape: Shape = RoundedCornerShape(20.dp)): Modifier {
     val fg = LocalFg.current
     return this
         .clip(shape)
-        .background(fg.copy(alpha = 0.07f))
-        .border(1.dp, fg.copy(alpha = 0.08f), shape)
+        .background(Brush.verticalGradient(listOf(fg.copy(alpha = 0.14f), fg.copy(alpha = 0.04f))))
+        .border(
+            1.dp,
+            Brush.linearGradient(listOf(fg.copy(alpha = 0.5f), fg.copy(alpha = 0.04f), fg.copy(alpha = 0.25f))),
+            shape
+        )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -249,14 +267,14 @@ fun LiquidBg(cols: List<Color>) {
         val h = size.height
         fun blob(c: Color, cx: Float, cy: Float, r: Float) {
             drawCircle(
-                Brush.radialGradient(listOf(c.copy(alpha = 0.32f), Color.Transparent), center = Offset(cx, cy), radius = r),
+                Brush.radialGradient(listOf(c.copy(alpha = 0.2f), Color.Transparent), center = Offset(cx, cy), radius = r),
                 radius = r,
                 center = Offset(cx, cy)
             )
         }
-        blob(cols[0], w * (0.1f + 0.7f * a), h * (0.15f + 0.25f * b), w * 0.75f)
-        blob(cols[1], w * (0.9f - 0.7f * a), h * (0.55f + 0.2f * a), w * 0.8f)
-        blob(cols[2], w * (0.2f + 0.6f * b), h * (0.9f - 0.2f * b), w * 0.7f)
+        blob(cols[0], w * (0.1f + 0.7f * a), h * (0.15f + 0.25f * b), w * 0.6f)
+        blob(cols[1], w * (0.9f - 0.7f * a), h * (0.55f + 0.2f * a), w * 0.65f)
+        blob(cols[2], w * (0.2f + 0.6f * b), h * (0.9f - 0.2f * b), w * 0.55f)
     }
 }
 
@@ -405,6 +423,30 @@ fun iconFor(a: AppItem): ImageVector {
     }
 }
 
+val iconCache = HashMap<String, ImageBitmap>()
+
+fun appIcon(ctx: Context, pkg: String): ImageBitmap? {
+    iconCache[pkg]?.let { return it }
+    return try {
+        val b = ctx.packageManager.getApplicationIcon(pkg).toBitmap(128, 128).asImageBitmap()
+        iconCache[pkg] = b
+        b
+    } catch (_: Exception) {
+        null
+    }
+}
+
+@Composable
+fun AppIcon(a: AppItem, real: Boolean, tint: Color, size: Dp) {
+    val ctx = LocalContext.current
+    val bmp = if (real) remember(a.pkg) { appIcon(ctx, a.pkg) } else null
+    if (bmp != null) {
+        Image(bmp, contentDescription = null, modifier = Modifier.size(size).clip(RoundedCornerShape(size / 4)))
+    } else {
+        Icon(iconFor(a), contentDescription = null, tint = tint, modifier = Modifier.size(size))
+    }
+}
+
 fun saveWall(ctx: Context, uri: Uri): Boolean = try {
     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
@@ -503,77 +545,69 @@ fun TextDialog(title: String, initial: String, hint: String, onSave: (String) ->
 
 @Composable
 fun ListRow(
-    label: String, fs: Float, fav: Boolean = false, trailing: String? = null,
+    label: String, fs: Float, fav: Boolean = false, trailing: String? = null, highlight: Boolean = false,
     onLong: (() -> Unit)? = null, onClick: () -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().liquid(onClick, onLong).padding(vertical = 15.dp, horizontal = 10.dp),
+        Modifier.fillMaxWidth().padding(vertical = 2.dp)
+            .liquid(onClick, onLong)
+            .then(if (highlight) Modifier.glass(RoundedCornerShape(18.dp)) else Modifier)
+            .padding(vertical = 13.dp, horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (fav) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(LocalFg.current.copy(alpha = 0.7f)))
             Spacer(Modifier.width(10.dp))
         }
-        T(label, 21, fs, Modifier.weight(1f), w = FontWeight.Medium)
+        T(label, 22, fs, Modifier.weight(1f), w = FontWeight.Medium)
         if (trailing != null) T(trailing, 14, fs, a = 0.5f)
     }
 }
 
 @Composable
-fun LetterIndex(letters: List<Char>, fs: Float, onPick: (Int) -> Unit, modifier: Modifier) {
+fun AlphaStrip(
+    letters: List<Char>, sel: Int, fs: Float,
+    onTouch: (Boolean, Float, Int) -> Unit, modifier: Modifier
+) {
     val n = letters.size
-    if (n == 0) return
-    var touching by remember { mutableStateOf(false) }
-    var y by remember { mutableStateOf(0f) }
     var h by remember { mutableStateOf(1) }
-    val active by animateFloatAsState(if (touching) 1f else 0f, spring(stiffness = 250f), label = "idx")
-    val bulge = with(LocalDensity.current) { 46.dp.toPx() }
-    val pickNow by rememberUpdatedState(onPick)
-    val sel = if (touching) ((y / h) * n).toInt().coerceIn(0, n - 1) else -1
     val fg = LocalFg.current
-
-    Column(
+    val touchNow by rememberUpdatedState(onTouch)
+    Box(
         modifier
             .onSizeChanged { h = it.height }
             .pointerInput(n) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
-                    touching = true
-                    y = down.position.y
-                    pickNow(((y / h) * n).toInt().coerceIn(0, n - 1))
+                    var y = down.position.y
+                    touchNow(true, y, ((y / h) * n).toInt().coerceIn(0, n - 1))
                     var go = true
                     while (go) {
                         val ev = awaitPointerEvent()
                         val c = ev.changes.first()
                         if (c.pressed) {
                             y = c.position.y
-                            pickNow(((y / h) * n).toInt().coerceIn(0, n - 1))
+                            touchNow(true, y, ((y / h) * n).toInt().coerceIn(0, n - 1))
                             c.consume()
                         } else go = false
                     }
-                    touching = false
+                    touchNow(false, y, ((y / h) * n).toInt().coerceIn(0, n - 1))
                 }
             },
-        horizontalAlignment = Alignment.CenterHorizontally
+        contentAlignment = Alignment.Center
     ) {
-        letters.forEachIndexed { i, ch ->
-            Box(
-                Modifier.weight(1f).fillMaxWidth().graphicsLayer {
-                    val cy = (i + 0.5f) * h / n
-                    val d = (cy - y) / (h / 6f)
-                    val w = kotlin.math.exp(-d * d) * active
-                    translationX = -bulge * w
-                    val sc = 1f + 1.1f * w
-                    scaleX = sc
-                    scaleY = sc
-                },
-                contentAlignment = Alignment.Center
-            ) {
+        Column(
+            Modifier.fillMaxHeight().width(28.dp).clip(RoundedCornerShape(16.dp))
+                .background(fg.copy(alpha = 0.07f)).padding(vertical = 8.dp),
+            verticalArrangement = Arrangement.SpaceEvenly,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            letters.forEachIndexed { i, ch ->
                 Text(
                     ch.toString(),
-                    color = if (i == sel) fg else fg.copy(alpha = 0.55f),
+                    color = if (i == sel) fg else fg.copy(alpha = 0.6f),
                     fontWeight = if (i == sel) FontWeight.Bold else FontWeight.Normal,
-                    fontSize = (12 * fs).sp, fontFamily = LocalFont.current
+                    fontSize = (11 * fs).sp, fontFamily = LocalFont.current
                 )
             }
         }
@@ -581,23 +615,50 @@ fun LetterIndex(letters: List<Char>, fs: Float, onPick: (Int) -> Unit, modifier:
 }
 
 @Composable
-fun RecentCard(app: AppItem, t: Long, fs: Float, onClick: () -> Unit) {
+fun RecentCard(app: AppItem, t: Long, fs: Float, onDismiss: () -> Unit, onClick: () -> Unit) {
+    val ctx = LocalContext.current
     val fg = LocalFg.current
+    val thumb by produceState<ImageBitmap?>(initialValue = null, app.pkg, t) {
+        value = withContext(Dispatchers.IO) {
+            val f = File(File(ctx.filesDir, "thumbs"), app.pkg + ".jpg")
+            if (f.exists()) BitmapFactory.decodeFile(f.path)?.asImageBitmap() else null
+        }
+    }
+    val shape = RoundedCornerShape(24.dp)
+    val opened = ago(t).let { if (it == "now") "Opened now" else "Opened $it ago" }
     Column(
-        Modifier.width(230.dp).height(330.dp).liquid(onClick).glass(RoundedCornerShape(26.dp)).padding(16.dp)
+        Modifier.width(150.dp).pointerInput(Unit) {
+            var dy = 0f
+            detectVerticalDragGestures(
+                onDragStart = { dy = 0f },
+                onDragEnd = { if (dy < -120f) onDismiss() }
+            ) { _, d -> dy += d }
+        }
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(34.dp).clip(CircleShape).background(fg.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) { T(app.label.take(1).uppercase(), 16, fs, w = FontWeight.Bold) }
-            Spacer(Modifier.width(10.dp))
-            T(app.label, 17, fs, Modifier.weight(1f), w = FontWeight.Medium)
+            AppIcon(app, true, fg, 32.dp)
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                T(app.label, 14, fs, w = FontWeight.Medium)
+                T(opened, 11, fs, a = 0.55f)
+            }
         }
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            T(app.label.take(1).uppercase(), 96, fs, a = 0.1f, w = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(9f / 19f).liquid(onClick)
+                .clip(shape).background(Color.Black).border(2.dp, fg.copy(alpha = 0.28f), shape),
+            contentAlignment = Alignment.Center
+        ) {
+            val tb = thumb
+            if (tb != null) {
+                Image(
+                    tb, contentDescription = null, modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop, alignment = Alignment.TopCenter
+                )
+            } else {
+                AppIcon(app, true, fg, 56.dp)
+            }
         }
-        T("Opened " + ago(t), 14, fs, a = 0.6f)
     }
 }
 
@@ -616,36 +677,52 @@ fun RecentsScreen(
             delay(2500)
         }
     }
-    val shown = data.second.filter { it.second > cleared }
+    val dismissed = remember { mutableStateListOf<String>() }
+    val shown = data.second.filter { it.second > cleared && it.first.pkg !in dismissed }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 20.dp, top = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 24.dp, end = 20.dp, top = 24.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             T("Recent Apps", 28, fs, Modifier.weight(1f), w = FontWeight.Medium)
             T(
                 "Clear all", 15, fs,
-                Modifier.liquid(onClear).glass(RoundedCornerShape(24.dp)).padding(horizontal = 16.dp, vertical = 10.dp)
+                Modifier.liquid({ dismissed.clear(); onClear() }).glass(RoundedCornerShape(24.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             )
         }
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (!data.first) {
-                Box(Modifier.padding(24.dp)) {
-                    GlassRow("Usage access chalu karo (recent apps ke liye)", 16, fs) {
-                        go(ctx, Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-                    }
+        Spacer(Modifier.weight(1f))
+        if (!data.first) {
+            Box(Modifier.padding(24.dp)) {
+                GlassRow("Usage access chalu karo (recent apps ke liye)", 16, fs) {
+                    go(ctx, Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                 }
-            } else if (shown.isEmpty()) {
-                T("Koi recent app nahi", 16, fs, a = 0.5f)
-            } else {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(horizontal = 24.dp)) {
-                    items(shown, key = { it.first.pkg }) { pr ->
-                        RecentCard(pr.first, pr.second, fs) { launchPkg(ctx, pr.first.pkg) }
+            }
+        } else if (shown.isEmpty()) {
+            T("Koi recent app nahi", 16, fs, Modifier.align(Alignment.CenterHorizontally), 0.5f)
+        } else {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(horizontal = 24.dp)
+            ) {
+                items(shown, key = { it.first.pkg }) { pr ->
+                    RecentCard(pr.first, pr.second, fs, onDismiss = { dismissed.add(pr.first.pkg) }) {
+                        launchPkg(ctx, pr.first.pkg)
                     }
                 }
             }
         }
+        Spacer(Modifier.weight(1f))
+        T(
+            "Close all", 18, fs,
+            Modifier.align(Alignment.CenterHorizontally).liquid({ dismissed.clear(); onClear() })
+                .glass(RoundedCornerShape(28.dp)).padding(horizontal = 36.dp, vertical = 14.dp)
+        )
+        Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth().padding(bottom = 24.dp), horizontalArrangement = Arrangement.Center) {
             IconBtn(Icons.Outlined.GridView, "Apps") { nav("drawer") }
-            Spacer(Modifier.width(28.dp))
-            IconBtn(Icons.Outlined.Close, "Close") { nav("home") }
+            Spacer(Modifier.width(20.dp))
+            IconBtn(Icons.Outlined.Cancel, "Close") { nav("home") }
         }
     }
 }
@@ -662,7 +739,8 @@ fun Root(homeTick: Int) {
     var fs by remember { mutableStateOf(prefs.getFloat("fs", 1f)) }
     var theme by remember { mutableStateOf(prefs.getInt("theme", 0)) }
     var font by remember { mutableStateOf(prefs.getInt("font", 0)) }
-    var liquid by remember { mutableStateOf(prefs.getBoolean("liquid", false)) }
+    var liquid by remember { mutableStateOf(prefs.getBoolean("liquid", true)) }
+    var realIcons by remember { mutableStateOf(prefs.getBoolean("realicons", true)) }
     var focus by remember { mutableStateOf(prefs.getBoolean("focus_on", false)) }
     var layout by remember { mutableStateOf(prefs.getInt("layout", 0)) }
     var note by remember { mutableStateOf(prefs.getString("note", "") ?: "") }
@@ -740,6 +818,8 @@ fun Root(homeTick: Int) {
                         },
                         setFont = { font = it; prefs.edit().putInt("font", it).apply() },
                         setLiquid = { liquid = it; prefs.edit().putBoolean("liquid", it).apply() },
+                        realIcons = realIcons,
+                        setRealIcons = { realIcons = it; prefs.edit().putBoolean("realicons", it).apply() },
                         pickWall = pickWall, clearWall = clearWall, nav = nav
                     )
                 }
@@ -749,9 +829,10 @@ fun Root(homeTick: Int) {
                             RecentsScreen(apps, pager.currentPage == 0, fs, cleared, onClear = {
                                 cleared = System.currentTimeMillis()
                                 prefs.edit().putLong("rc_clear", cleared).apply()
+                                File(ctx.filesDir, "thumbs").deleteRecursively()
                             }, nav = nav)
                         }
-                        1 -> Home(apps, favs, fs, layout, note, goal, wallVer,
+                        1 -> Home(apps, favs, fs, layout, note, goal, wallVer, realIcons,
                             setNote = { note = it; prefs.edit().putString("note", it).apply() },
                             pickWall = pickWall, nav = nav)
                         2 -> Page {
@@ -781,7 +862,7 @@ fun Root(homeTick: Int) {
 @Composable
 fun Home(
     apps: List<AppItem>, favs: Set<String>, fs: Float, layout: Int, note: String, goal: String,
-    wallVer: Int, setNote: (String) -> Unit, pickWall: () -> Unit, nav: (String) -> Unit
+    wallVer: Int, realIcons: Boolean, setNote: (String) -> Unit, pickWall: () -> Unit, nav: (String) -> Unit
 ) {
     val ctx = LocalContext.current
     val now by produceState(initialValue = Date()) {
@@ -860,7 +941,7 @@ fun Home(
                                 .padding(vertical = 12.dp, horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(iconFor(a), contentDescription = null, tint = fg.copy(alpha = 0.9f), modifier = Modifier.size(24.dp))
+                            AppIcon(a, realIcons, fg.copy(alpha = 0.9f), 32.dp)
                             Spacer(Modifier.width(18.dp))
                             T(a.label, 20, fs)
                         }
@@ -872,7 +953,7 @@ fun Home(
                                     Modifier.weight(1f).liquid({ launchPkg(ctx, a.pkg) }).glass().padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(iconFor(a), contentDescription = null, tint = fg, modifier = Modifier.size(22.dp))
+                                    AppIcon(a, realIcons, fg, 28.dp)
                                     Spacer(Modifier.width(10.dp))
                                     T(a.label, 15, fs)
                                 }
@@ -918,6 +999,7 @@ fun Drawer(
     val ctx = LocalContext.current
     val fg = LocalFg.current
     val scope = rememberCoroutineScope()
+    val tm = rememberTextMeasurer()
     var q by remember { mutableStateOf("") }
     val list = apps.filter { it.label.contains(q, true) }
 
@@ -930,49 +1012,43 @@ fun Drawer(
     }
 
     val state = rememberLazyListState()
-    val letters = list.mapNotNull { it.label.firstOrNull()?.uppercaseChar() }.distinct()
-    val pick: (Int) -> Unit = { i ->
-        val idx = list.indexOfFirst { it.label.firstOrNull()?.uppercaseChar() == letters[i] }
-        if (idx >= 0) scope.launch { state.scrollToItem(idx) }
+    val alphabet = remember { ('A'..'Z').toList() }
+    var touching by remember { mutableStateOf(false) }
+    var ty by remember { mutableStateOf(0f) }
+    var sel by remember { mutableStateOf(0) }
+    var hl by remember { mutableStateOf(-1) }
+    val act by animateFloatAsState(if (touching) 1f else 0f, spring(dampingRatio = 0.55f, stiffness = 300f), label = "bub")
+    val ay by animateFloatAsState(ty, spring(stiffness = 700f), label = "bubY")
+
+    val onTouch: (Boolean, Float, Int) -> Unit = { t, y, i ->
+        touching = t
+        ty = y
+        sel = i
+        val idx = list.indexOfFirst { (it.label.firstOrNull()?.uppercaseChar() ?: 'A') >= alphabet[i] }
+        val target = if (idx >= 0) idx else list.lastIndex
+        if (target >= 0) {
+            hl = target
+            scope.launch { state.scrollToItem(target) }
+        }
     }
 
     Column(
-        Modifier.fillMaxSize().padding(12.dp).glass(RoundedCornerShape(28.dp))
-            .padding(horizontal = 16.dp, vertical = 18.dp)
+        Modifier.fillMaxSize().imePadding().padding(horizontal = 20.dp).padding(top = 20.dp, bottom = 14.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            T("All Applications", 24, fs, Modifier.weight(1f), w = FontWeight.SemiBold)
+            T("All Applications", 28, fs, Modifier.weight(1f), w = FontWeight.SemiBold)
             Icon(
                 Icons.Filled.Settings, contentDescription = "Settings", tint = fg,
                 modifier = Modifier.clickable { nav("settings") }
             )
         }
-        Spacer(Modifier.height(14.dp))
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(fg.copy(alpha = 0.08f))
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Filled.Search, contentDescription = "Search", tint = fg.copy(alpha = 0.6f), modifier = Modifier.size(22.dp))
-            Spacer(Modifier.width(12.dp))
-            Box(Modifier.weight(1f)) {
-                if (q.isEmpty()) T("Search applications", 18, fs, a = 0.45f)
-                BasicTextField(
-                    value = q,
-                    onValueChange = { q = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = fg, fontSize = (18 * fs).sp, fontFamily = LocalFont.current),
-                    cursorBrush = SolidColor(fg),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
+        Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().weight(1f)) {
-            LazyColumn(state = state, contentPadding = PaddingValues(end = 48.dp, top = 8.dp, bottom = 8.dp)) {
-                items(list, key = { it.pkg }) { app ->
+            LazyColumn(state = state, contentPadding = PaddingValues(end = 54.dp, bottom = 8.dp)) {
+                itemsIndexed(list, key = { _, a -> a.pkg }) { i, app ->
                     val isFav = app.pkg in favs
                     ListRow(
-                        app.label, fs, fav = isFav,
+                        app.label, fs, fav = isFav, highlight = touching && i == hl,
                         onLong = {
                             onFav(app.pkg)
                             Toast.makeText(
@@ -984,12 +1060,62 @@ fun Drawer(
                     ) { launchPkg(ctx, app.pkg) }
                 }
             }
-            LetterIndex(
-                letters, fs, onPick = pick,
-                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(44.dp).padding(vertical = 8.dp)
+            AlphaStrip(
+                alphabet, if (touching) sel else -1, fs, onTouch,
+                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(44.dp)
+            )
+            Canvas(Modifier.matchParentSize()) {
+                if (act > 0.01f) {
+                    val r = 34.dp.toPx() * act
+                    val d = 80.dp.toPx() * act
+                    val x0 = size.width - 36.dp.toPx()
+                    val cx = x0 - d
+                    val cy = ay.coerceIn(r, size.height - r)
+                    val path = Path().apply {
+                        moveTo(x0 + 2f, cy - 2.6f * r)
+                        cubicTo(x0 - 0.1f * d, cy - 1.5f * r, cx + 0.6f * d, cy - r, cx, cy - r)
+                        lineTo(cx, cy + r)
+                        cubicTo(cx + 0.6f * d, cy + r, x0 - 0.1f * d, cy + 1.5f * r, x0 + 2f, cy + 2.6f * r)
+                        close()
+                    }
+                    val brush = Brush.linearGradient(
+                        listOf(Color(0xFF3A3D42), Color(0xFF17181B)),
+                        start = Offset(cx - r, cy - r), end = Offset(x0, cy + r)
+                    )
+                    drawPath(path, brush)
+                    drawCircle(brush, radius = r, center = Offset(cx, cy))
+                    drawCircle(fg.copy(alpha = 0.45f), radius = r, center = Offset(cx, cy), style = Stroke(1.5.dp.toPx()))
+                    val lay = tm.measure(
+                        alphabet[sel.coerceIn(0, 25)].toString(),
+                        TextStyle(fontSize = (36 * fs).sp, fontWeight = FontWeight.Bold, color = fg)
+                    )
+                    drawText(lay, topLeft = Offset(cx - lay.size.width / 2f, cy - lay.size.height / 2f))
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth().glass(RoundedCornerShape(30.dp)).padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Filled.Search, contentDescription = "Search", tint = fg.copy(alpha = 0.6f), modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(12.dp))
+            Box(Modifier.weight(1f)) {
+                if (q.isEmpty()) T("Search applications...", 18, fs, a = 0.45f)
+                BasicTextField(
+                    value = q,
+                    onValueChange = { q = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = fg, fontSize = (18 * fs).sp, fontFamily = LocalFont.current),
+                    cursorBrush = SolidColor(fg),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Icon(
+                Icons.Outlined.Mic, contentDescription = "Voice", tint = fg.copy(alpha = 0.7f),
+                modifier = Modifier.clickable { go(ctx, Intent(Intent.ACTION_VOICE_COMMAND)) }
             )
         }
-        T("Text-only app drawer \u00b7 No application icons", 13, fs, Modifier.padding(top = 8.dp), 0.5f)
     }
 }
 
@@ -1090,7 +1216,8 @@ fun SettingsScreen(
 fun AppearanceScreen(
     prefs: SharedPreferences, fs: Float, theme: Int, font: Int, liquid: Boolean,
     setFs: (Float) -> Unit, setTheme: (Int) -> Unit, setFont: (Int) -> Unit,
-    setLiquid: (Boolean) -> Unit, pickWall: () -> Unit, clearWall: () -> Unit, nav: (String) -> Unit
+    setLiquid: (Boolean) -> Unit, realIcons: Boolean, setRealIcons: (Boolean) -> Unit,
+    pickWall: () -> Unit, clearWall: () -> Unit, nav: (String) -> Unit
 ) {
     val ctx = LocalContext.current
     var mono by remember { mutableStateOf(prefs.getBoolean("mono", false)) }
@@ -1117,6 +1244,7 @@ fun AppearanceScreen(
             }
         }
         Sw("Liquid background", liquid, fs, setLiquid)
+        Sw("Real app icons on home", realIcons, fs, setRealIcons)
     }
 }
 
@@ -1207,6 +1335,10 @@ fun GuardScreen(prefs: SharedPreferences, fs: Float, nav: (String) -> Unit) {
     var until by remember { mutableStateOf(prefs.getLong("block_until", 0L)) }
     var nfOn by remember { mutableStateOf(prefs.getBoolean("nf_on", false)) }
     var idOn by remember { mutableStateOf(prefs.getBoolean("idlog", false)) }
+    var thumbsOn by remember { mutableStateOf(prefs.getBoolean("thumbs_on", true)) }
+    val adminOn = remember(tick) {
+        (ctx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager).isAdminActive(adminComp(ctx))
+    }
     val nApps = prefs.getStringSet("bl_apps", emptySet())!!.size
     val left = until - System.currentTimeMillis() + tick * 0
     val setUntil = { min: Int ->
@@ -1220,6 +1352,20 @@ fun GuardScreen(prefs: SharedPreferences, fs: Float, nav: (String) -> Unit) {
             if (active) "Service chalu hai \u2713" else "Service band hai. Tap karke chalu karo",
             16, fs, a = if (active) 0.7f else 1f
         ) { go(ctx, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        GlassRow(
+            if (adminOn) "Double-tap lock: Device admin chalu hai \u2713" else "Double-tap lock ka backup: Device admin chalu karo",
+            16, fs, a = if (adminOn) 0.7f else 1f
+        ) {
+            if (!adminOn) {
+                go(
+                    ctx,
+                    Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                        .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComp(ctx))
+                        .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, "Double-tap se screen lock karne ke liye")
+                )
+            }
+        }
+        Sw("Recent previews (app screenshot)", thumbsOn, fs) { thumbsOn = it; prefs.edit().putBoolean("thumbs_on", it).apply() }
         GlassRow("Distracting apps chuno ($nApps)", 20, fs) { nav("picker") }
 
         T(if (left > 0) "Block now: ${left / 60000 + 1} min baki" else "Block now", 20, fs, Modifier.padding(top = 14.dp, bottom = 6.dp))
