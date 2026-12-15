@@ -107,7 +107,6 @@ class GuardService : AccessibilityService() {
         Toast.makeText(applicationContext, s, Toast.LENGTH_SHORT).show()
 
     private fun blockActive(now: Long): Boolean {
-        if (prefs.getBoolean("focus_on", false)) return true
         if (now < prefs.getLong("block_until", 0L)) return true
         if (!prefs.getBoolean("sch_on", false)) return false
         val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
@@ -124,6 +123,18 @@ class GuardService : AccessibilityService() {
         val now = System.currentTimeMillis()
         val bl = prefs.getStringSet("bl_apps", emptySet()) ?: emptySet()
         if (prefs.getBoolean("idlog", false)) rootInActiveWindow?.let { logIds(it, now) }
+
+        // Focus mode: apps picked in Settings can never be opened while Focus is on.
+        if (prefs.getBoolean("focus_on", false) &&
+            pkg in (prefs.getStringSet("focus_apps", emptySet()) ?: emptySet())
+        ) {
+            if (now - lastBlock > 1500) {
+                lastBlock = now
+                toast("Focus mode: app blocked")
+            }
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            return
+        }
 
         if (pkg in bl && blockActive(now)) {
             if (now - lastBlock > 1500) {

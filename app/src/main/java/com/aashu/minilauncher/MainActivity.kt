@@ -132,14 +132,25 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        AwHost.init(this)
         addOnNewIntentListener { homeTick++ }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) { Root(homeTick) }
         }
     }
+
+    override fun onStart() {
+        super.onStart()
+        try { AwHost.host.startListening() } catch (_: Exception) {}
+    }
+
+    override fun onStop() {
+        super.onStop()
+        try { AwHost.host.stopListening() } catch (_: Exception) {}
+    }
 }
 
-data class AppItem(val label: String, val pkg: String)
+data class AppItem(val label: String, val pkg: String, val installed: Long = 0L)
 
 val LocalFg = compositionLocalOf { Color.White }
 val LocalFont = compositionLocalOf<FontFamily> { FontFamily.Default }
@@ -154,7 +165,6 @@ val themeBlobs = listOf(
 )
 val fonts = listOf(FontFamily.Default, FontFamily.Monospace, FontFamily.Serif, FontFamily.Cursive)
 val fontNames = listOf("Default", "Mono", "Serif", "Cursive")
-val layoutNames = listOf("List", "Grid", "Minimal")
 val iconStyleNames = listOf("Color", "Black & white", "Outline")
 val NothingRed = Color(0xFFD71921)
 
@@ -186,7 +196,13 @@ fun loadApps(ctx: Context): List<AppItem> {
     val pm = ctx.packageManager
     val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     return pm.queryIntentActivities(i, 0)
-        .map { AppItem(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
+        .map { ri ->
+            val pk = ri.activityInfo.packageName
+            AppItem(
+                ri.loadLabel(pm).toString(), pk,
+                try { pm.getPackageInfo(pk, 0).firstInstallTime } catch (_: Exception) { 0L }
+            )
+        }
         .filter { it.pkg != ctx.packageName }
         .distinctBy { it.pkg }
         .sortedBy { it.label.lowercase() }
@@ -201,6 +217,8 @@ fun go(ctx: Context, i: Intent) {
 }
 
 fun launchPkg(ctx: Context, pkg: String) {
+    val p = ctx.getSharedPreferences("mini", Context.MODE_PRIVATE)
+    p.edit().putInt("lc_$pkg", p.getInt("lc_$pkg", 0) + 1).apply()
     ctx.packageManager.getLaunchIntentForPackage(pkg)?.let { go(ctx, it) }
 }
 
@@ -744,28 +762,24 @@ fun Root(homeTick: Int) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { ctx.getSharedPreferences("mini", Context.MODE_PRIVATE) }
-    var favList by remember {
-        mutableStateOf(
-            prefs.getString("fav_order", null)?.split("|")?.filter { it.isNotEmpty() }
-                ?: prefs.getStringSet("fav", emptySet())!!.toList()
-        )
-    }
-    val favs = favList.toSet()
     var fs by remember { mutableStateOf(prefs.getFloat("fs", 1f)) }
     var theme by remember { mutableStateOf(prefs.getInt("theme", 0)) }
     var font by remember { mutableStateOf(prefs.getInt("font", 0)) }
     var liquid by remember { mutableStateOf(prefs.getBoolean("liquid", false)) }
+    var focus by remember { mutableStateOf(prefs.getBoolean("focus_on", false)) }
     var iconStyle by remember { mutableStateOf(prefs.getInt("iconstyle", 0)) }
     var touchFx by remember { mutableStateOf(prefs.getBoolean("touchfx", true)) }
+    var nothingPack by remember { mutableStateOf(prefs.getBoolean("nothing_pack", true)) }
+    var swipeOn by remember { mutableStateOf(prefs.getBoolean("swipe_on", true)) }
     var swipePkg by remember { mutableStateOf(prefs.getString("swipe_pkg", "") ?: "") }
-    var focus by remember { mutableStateOf(prefs.getBoolean("focus_on", false)) }
-    var layout by remember { mutableStateOf(prefs.getInt("layout", 0)) }
     var note by remember { mutableStateOf(prefs.getString("note", "") ?: "") }
     var goal by remember { mutableStateOf(prefs.getString("goal", "") ?: "") }
     var wallVer by remember { mutableStateOf(prefs.getInt("wallv", 0)) }
     var cleared by remember { mutableStateOf(prefs.getLong("rc_clear", 0L)) }
     var allApps by remember { mutableStateOf(loadApps(ctx)) }
     var sub by remember { mutableStateOf("") }
+    var homeItems by remember { mutableStateOf(loadItems(prefs, legacyFavs(prefs))) }
+    val setItems: (List<HomeItem>) -> Unit = { homeItems = it; saveItems(prefs, it) }
     val pager = rememberPagerState(initialPage = 1) { 4 }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -786,12 +800,8 @@ fun Root(homeTick: Int) {
         prefs.edit().putInt("wallv", wallVer).apply()
     }
 
-    val setOrder: (List<String>) -> Unit = {
-        favList = it
-        prefs.edit().putString("fav_order", it.joinToString("|")).putStringSet("fav", it.toSet()).apply()
-    }
-    val blocked = prefs.getStringSet("bl_apps", emptySet()) ?: emptySet()
-    val apps = if (focus) allApps.filter { it.pkg !in blocked } else allApps
+    val focusApps = prefs.getStringSet("focus_apps", emptySet()) ?: emptySet()
+    val apps = if (focus) allApps.filter { it.pkg !in focusApps } else allApps
 
     LaunchedEffect(homeTick) {
         sub = ""
@@ -806,6 +816,25 @@ fun Root(homeTick: Int) {
             "drawer" -> { sub = ""; scope.launch { pager.animateScrollToPage(2) } }
             "settings" -> { sub = ""; scope.launch { pager.animateScrollToPage(3) } }
             else -> sub = t
+        }
+    }
+
+    // "Add to Home" from the app list: first free cell, and the Nothing icon pack is applied automatically.
+    val addToHome: (AppItem) -> Unit = { a ->
+        if (homeItems.any { it.type == "app" && it.pkg == a.pkg }) {
+            Toast.makeText(ctx, "Already on Home", Toast.LENGTH_SHORT).show()
+        } else {
+            val spot = firstFree(homeItems, 1, 1)
+            if (spot == null) {
+                Toast.makeText(ctx, "Home screen is full", Toast.LENGTH_SHORT).show()
+            } else {
+                setItems(homeItems + HomeItem(newId(), "app", a.pkg, spot.first, spot.second))
+                if (!nothingPack) {
+                    nothingPack = true
+                    prefs.edit().putBoolean("nothing_pack", true).apply()
+                }
+                Toast.makeText(ctx, "Added to Home", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -826,10 +855,10 @@ fun Root(homeTick: Int) {
             if (liquid) LiquidBg(themeBlobs[theme])
             when (sub) {
                 "guard" -> Page { GuardScreen(prefs, fs, nav) }
-                "picker" -> Page { PickerScreen(allApps, prefs, fs, nav) }
+                "picker" -> Page { PickerScreen(allApps, prefs, "bl_apps", "Blocked Apps", fs, nav) }
+                "focuspicker" -> Page { PickerScreen(allApps, prefs, "focus_apps", "Focus mode apps", fs, nav) }
                 "insight" -> Page { InsightScreen(allApps, fs, nav) }
                 "backup" -> Page { BackupScreen(prefs, fs, nav) }
-                "reorder" -> Page { ReorderScreen(allApps, favList, fs, setOrder, nav) }
                 "swipeapp" -> Page {
                     SwipePickerScreen(allApps, swipePkg, fs, onPick = {
                         swipePkg = it
@@ -837,7 +866,8 @@ fun Root(homeTick: Int) {
                     }, nav = nav)
                 }
                 "appearance" -> Page {
-                    AppearanceScreen(prefs, fs, theme, font, liquid,
+                    AppearanceScreen(
+                        prefs, fs, theme, font, liquid, nothingPack, iconStyle, touchFx,
                         setFs = { fs = it; prefs.edit().putFloat("fs", it).apply() },
                         setTheme = {
                             theme = it
@@ -846,9 +876,8 @@ fun Root(homeTick: Int) {
                         },
                         setFont = { font = it; prefs.edit().putInt("font", it).apply() },
                         setLiquid = { liquid = it; prefs.edit().putBoolean("liquid", it).apply() },
-                        iconStyle = iconStyle,
+                        setNothing = { nothingPack = it; prefs.edit().putBoolean("nothing_pack", it).apply() },
                         setIconStyle = { iconStyle = it; prefs.edit().putInt("iconstyle", it).apply() },
-                        touchFx = touchFx,
                         setTouchFx = { touchFx = it; prefs.edit().putBoolean("touchfx", it).apply() },
                         pickWall = pickWall, clearWall = clearWall, nav = nav
                     )
@@ -862,24 +891,35 @@ fun Root(homeTick: Int) {
                                 File(ctx.filesDir, "thumbs").deleteRecursively()
                             }, nav = nav)
                         }
-                        1 -> Home(apps, favList, fs, layout, note, goal, wallVer, iconStyle, swipePkg, touchFx,
+                        1 -> Home(
+                            apps, homeItems, setItems, fs, wallVer, nothingPack, iconStyle, swipeOn, swipePkg, touchFx,
+                            note, goal,
                             setNote = { note = it; prefs.edit().putString("note", it).apply() },
-                            pickWall = pickWall, nav = nav)
+                            pickWall = pickWall, nav = nav
+                        )
                         2 -> Page {
-                            Drawer(apps, favs, fs, onFav = { pkg ->
-                                setOrder(if (pkg in favList) favList - pkg else favList + pkg)
-                            }, nav = nav)
+                            Drawer(
+                                apps, homeItems.filter { it.type == "app" }.map { it.pkg }.toSet(), prefs, fs,
+                                onAddHome = addToHome, nav = nav
+                            )
                         }
                         else -> Page {
-                            SettingsScreen(prefs, fs, focus,
+                            SettingsScreen(
+                                prefs, fs, focus,
                                 setFocus = { focus = it; prefs.edit().putBoolean("focus_on", it).apply() },
-                                layout = layout,
-                                setLayout = { layout = it; prefs.edit().putInt("layout", it).apply() },
-                                goal = goal,
-                                setGoal = { goal = it; prefs.edit().putString("goal", it).apply() },
+                                focusCount = focusApps.size,
+                                swipeOn = swipeOn,
+                                setSwipeOn = { swipeOn = it; prefs.edit().putBoolean("swipe_on", it).apply() },
                                 swipeLabel = if (swipePkg.isEmpty()) "Google Gemini"
                                 else (allApps.firstOrNull { it.pkg == swipePkg }?.label ?: "Gemini"),
-                                nav = nav)
+                                goal = goal,
+                                setGoal = { goal = it; prefs.edit().putString("goal", it).apply() },
+                                onResetHome = {
+                                    setItems(defaultItems(homeItems.filter { it.type == "app" }.map { it.pkg }))
+                                    Toast.makeText(ctx, "Home layout reset", Toast.LENGTH_SHORT).show()
+                                },
+                                nav = nav
+                            )
                         }
                     }
                 }
@@ -888,355 +928,9 @@ fun Root(homeTick: Int) {
     }
 }
 
-// ---------- Home ----------
-
-@Composable
-fun Home(
-    apps: List<AppItem>, favOrder: List<String>, fs: Float, layout: Int, note: String, goal: String,
-    wallVer: Int, iconStyle: Int, swipePkg: String, touchFx: Boolean,
-    setNote: (String) -> Unit, pickWall: () -> Unit, nav: (String) -> Unit
-) {
-    val ctx = LocalContext.current
-    val now by produceState(initialValue = Date()) {
-        while (true) { value = Date(); delay(10_000) }
-    }
-    val time = SimpleDateFormat("h:mm", Locale.ENGLISH).format(now)
-    val date = SimpleDateFormat("EEE, d MMM", Locale.ENGLISH).format(now)
-    val wall by produceState<ImageBitmap?>(initialValue = null, key1 = wallVer) {
-        value = withContext(Dispatchers.IO) {
-            val f = File(ctx.filesDir, "wall.jpg")
-            if (f.exists()) BitmapFactory.decodeFile(f.path)?.asImageBitmap() else null
-        }
-    }
-    var editing by remember { mutableStateOf(false) }
-    var ripples by remember { mutableStateOf(listOf<Pair<Offset, Long>>()) }
-    var clock by remember { mutableStateOf(0L) }
-    val fxNow by rememberUpdatedState(touchFx)
-    val swipeNow by rememberUpdatedState(swipePkg)
-    LaunchedEffect(ripples.isNotEmpty()) {
-        while (ripples.isNotEmpty()) {
-            withFrameMillis {
-                val n = System.nanoTime() / 1_000_000L
-                clock = n
-                ripples = ripples.filter { r -> n - r.second < 900L }
-            }
-        }
-    }
-    val quote = if (note.isNotBlank()) note else quotes[Calendar.getInstance().get(Calendar.DAY_OF_YEAR) % quotes.size]
-    val fg = if (wall != null) Color(0xFFF2F3F5) else LocalFg.current
-    val favApps = favOrder.mapNotNull { p -> apps.firstOrNull { it.pkg == p } }
-    val shown = if (favApps.isNotEmpty()) favApps else apps.filter { a ->
-        listOf("phone", "message", "camera", "note", "calendar").any { it in a.label.lowercase() }
-    }.take(5)
-
-    CompositionLocalProvider(LocalFg provides fg) {
-        Box(
-            Modifier.fillMaxSize().pointerInput(Unit) {
-                awaitEachGesture {
-                    val d = awaitFirstDown(requireUnconsumed = false)
-                    if (fxNow) ripples = (ripples + (d.position to System.nanoTime() / 1_000_000L)).takeLast(4)
-                }
-            }
-        ) {
-            wall?.let {
-                Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                Box(
-                    Modifier.fillMaxSize()
-                        .background(Brush.verticalGradient(listOf(Color(0x55000000), Color(0xCC000000))))
-                )
-            }
-            Canvas(Modifier.fillMaxSize()) {
-                ripples.forEach { r ->
-                    val p = ((clock - r.second) / 900f).coerceIn(0f, 1f)
-                    val e = 1f - (1f - p) * (1f - p) * (1f - p)
-                    val rad = 36.dp.toPx() + 170.dp.toPx() * e
-                    val al = (1f - p) * 0.38f
-                    drawCircle(
-                        Brush.radialGradient(listOf(fg.copy(alpha = al * 0.45f), Color.Transparent), center = r.first, radius = rad),
-                        radius = rad, center = r.first
-                    )
-                    drawCircle(fg.copy(alpha = al), radius = rad, center = r.first, style = Stroke(width = 5.dp.toPx() * (1f - p) + 1f))
-                    drawCircle(fg.copy(alpha = al * 0.6f), radius = rad * 0.62f, center = r.first, style = Stroke(width = 2.dp.toPx() * (1f - p) + 1f))
-                }
-            }
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures(onDoubleTap = { lockScreen(ctx) }, onLongPress = { pickWall() })
-                    }
-                    .pointerInput(Unit) {
-                        var dy = 0f
-                        detectVerticalDragGestures(
-                            onDragStart = { dy = 0f },
-                            onDragEnd = {
-                                if (dy < -150) {
-                                    if (swipeNow.isEmpty()) openGemini(ctx) else launchPkg(ctx, swipeNow)
-                                } else if (dy > 150) expandNotifications(ctx)
-                            }
-                        ) { change, d ->
-                            change.consume()
-                            dy += d
-                        }
-                    }
-                    .systemBarsPadding()
-                    .padding(horizontal = 24.dp)
-            ) {
-                Spacer(Modifier.height(48.dp))
-                T(time, 88, fs, Modifier.align(Alignment.CenterHorizontally), w = FontWeight.Light)
-                T(date, 20, fs, Modifier.align(Alignment.CenterHorizontally), 0.8f)
-                Spacer(Modifier.height(44.dp))
-                Column(
-                    Modifier.align(Alignment.CenterHorizontally).clickable { editing = true }.padding(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        quote, color = fg, fontSize = (22 * fs).sp, fontFamily = LocalFont.current,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Box(Modifier.width(30.dp).height(2.dp).background(fg))
-                    if (goal.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        T("Today: $goal", 14, fs, a = 0.65f)
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                when (layout) {
-                    0 -> shown.forEach { a ->
-                        Row(
-                            Modifier.fillMaxWidth().liquid({ launchPkg(ctx, a.pkg) }, { nav("reorder") })
-                                .padding(vertical = 12.dp, horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AppIcon(a, iconStyle, fg.copy(alpha = 0.9f), 32.dp)
-                            Spacer(Modifier.width(18.dp))
-                            T(a.label, 20, fs)
-                        }
-                    }
-                    1 -> shown.chunked(2).forEach { pair ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            pair.forEach { a ->
-                                Row(
-                                    Modifier.weight(1f).liquid({ launchPkg(ctx, a.pkg) }, { nav("reorder") }).glass().padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    AppIcon(a, iconStyle, fg, 28.dp)
-                                    Spacer(Modifier.width(10.dp))
-                                    T(a.label, 15, fs)
-                                }
-                            }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
-                        }
-                    }
-                    else -> {}
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    Modifier.fillMaxWidth().liquid({ nav("drawer") }).glass(RoundedCornerShape(28.dp))
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Outlined.Search, contentDescription = "Search", tint = fg)
-                    Spacer(Modifier.width(12.dp))
-                    T("Search apps...", 17, fs, Modifier.weight(1f), 0.55f)
-                    Icon(
-                        Icons.Outlined.Mic, contentDescription = "Voice", tint = fg,
-                        modifier = Modifier.clickable { go(ctx, Intent(Intent.ACTION_VOICE_COMMAND)) }
-                    )
-                }
-                Spacer(Modifier.height(16.dp))
-            }
-        }
-    }
-    if (editing) {
-        TextDialog("Note / Quote", note, "Khali chhodo = daily quote", { setNote(it) }, { editing = false })
-    }
-}
-
-// ---------- App list ----------
-
-@Composable
-fun Drawer(
-    apps: List<AppItem>,
-    favs: Set<String>,
-    fs: Float,
-    onFav: (String) -> Unit,
-    nav: (String) -> Unit
-) {
-    val ctx = LocalContext.current
-    val fg = LocalFg.current
-    val scope = rememberCoroutineScope()
-    val tm = rememberTextMeasurer()
-    var q by remember { mutableStateOf("") }
-    val list = apps.filter { it.label.contains(q, true) }
-
-    LaunchedEffect(q) {
-        val m = apps.filter { it.label.contains(q, true) }
-        if (q.isNotEmpty() && m.size == 1) {
-            launchPkg(ctx, m[0].pkg)
-            q = ""
-        }
-    }
-
-    val state = rememberLazyListState()
-    val alphabet = remember { ('A'..'Z').toList() }
-    var touching by remember { mutableStateOf(false) }
-    var ty by remember { mutableStateOf(0f) }
-    var sel by remember { mutableStateOf(0) }
-    var hl by remember { mutableStateOf(-1) }
-    val act by animateFloatAsState(if (touching) 1f else 0f, spring(dampingRatio = 0.55f, stiffness = 300f), label = "bub")
-    val ay by animateFloatAsState(ty, spring(stiffness = 700f), label = "bubY")
-
-    val onTouch: (Boolean, Float, Int) -> Unit = { t, y, i ->
-        touching = t
-        ty = y
-        sel = i
-        val idx = list.indexOfFirst { (it.label.firstOrNull()?.uppercaseChar() ?: 'A') >= alphabet[i] }
-        val target = if (idx >= 0) idx else list.lastIndex
-        if (target >= 0) {
-            hl = target
-            scope.launch { state.scrollToItem(target) }
-        }
-    }
-
-    Column(
-        Modifier.fillMaxSize().imePadding().padding(horizontal = 20.dp).padding(top = 20.dp, bottom = 14.dp)
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            T("All Applications", 28, fs, Modifier.weight(1f), w = FontWeight.SemiBold)
-            Icon(
-                Icons.Filled.Settings, contentDescription = "Settings", tint = fg,
-                modifier = Modifier.clickable { nav("settings") }
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        Box(Modifier.fillMaxWidth().weight(1f)) {
-            LazyColumn(state = state, contentPadding = PaddingValues(end = 54.dp, bottom = 8.dp)) {
-                itemsIndexed(list, key = { _, a -> a.pkg }) { i, app ->
-                    val isFav = app.pkg in favs
-                    ListRow(
-                        app.label, fs, fav = isFav, highlight = touching && i == hl,
-                        onLong = {
-                            onFav(app.pkg)
-                            Toast.makeText(
-                                ctx,
-                                if (isFav) "Home se hataya" else "Home par joda",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    ) { launchPkg(ctx, app.pkg) }
-                }
-            }
-            AlphaStrip(
-                alphabet, if (touching) sel else -1, fs, onTouch,
-                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(44.dp)
-            )
-            Canvas(Modifier.matchParentSize()) {
-                if (act > 0.01f) {
-                    val r = 34.dp.toPx() * act
-                    val d = 80.dp.toPx() * act
-                    val x0 = size.width - 36.dp.toPx()
-                    val cx = x0 - d
-                    val cy = ay.coerceIn(r, size.height - r)
-                    val path = Path().apply {
-                        moveTo(x0 + 2f, cy - 2.6f * r)
-                        cubicTo(x0 - 0.1f * d, cy - 1.5f * r, cx + 0.6f * d, cy - r, cx, cy - r)
-                        lineTo(cx, cy + r)
-                        cubicTo(cx + 0.6f * d, cy + r, x0 - 0.1f * d, cy + 1.5f * r, x0 + 2f, cy + 2.6f * r)
-                        close()
-                    }
-                    val brush = Brush.linearGradient(
-                        listOf(Color(0xFF3A3D42), Color(0xFF17181B)),
-                        start = Offset(cx - r, cy - r), end = Offset(x0, cy + r)
-                    )
-                    drawPath(path, brush)
-                    drawCircle(brush, radius = r, center = Offset(cx, cy))
-                    drawCircle(fg.copy(alpha = 0.45f), radius = r, center = Offset(cx, cy), style = Stroke(1.5.dp.toPx()))
-                    val lay = tm.measure(
-                        alphabet[sel.coerceIn(0, 25)].toString(),
-                        TextStyle(fontSize = (36 * fs).sp, fontWeight = FontWeight.Bold, color = fg)
-                    )
-                    drawText(lay, topLeft = Offset(cx - lay.size.width / 2f, cy - lay.size.height / 2f))
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(
-            Modifier.fillMaxWidth().glass(RoundedCornerShape(30.dp)).padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Filled.Search, contentDescription = "Search", tint = fg.copy(alpha = 0.6f), modifier = Modifier.size(22.dp))
-            Spacer(Modifier.width(12.dp))
-            Box(Modifier.weight(1f)) {
-                if (q.isEmpty()) T("Search applications...", 18, fs, a = 0.45f)
-                BasicTextField(
-                    value = q,
-                    onValueChange = { q = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = fg, fontSize = (18 * fs).sp, fontFamily = LocalFont.current),
-                    cursorBrush = SolidColor(fg),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            Icon(
-                Icons.Outlined.Mic, contentDescription = "Voice", tint = fg.copy(alpha = 0.7f),
-                modifier = Modifier.clickable { go(ctx, Intent(Intent.ACTION_VOICE_COMMAND)) }
-            )
-        }
-    }
-}
+// Home screen -> HomeScreen.kt, App list -> AppDrawer.kt
 
 // ---------- Settings ----------
-
-@Composable
-fun ReorderScreen(
-    apps: List<AppItem>, order: List<String>, fs: Float,
-    setOrder: (List<String>) -> Unit, nav: (String) -> Unit
-) {
-    val fg = LocalFg.current
-    val items = order.mapNotNull { p -> apps.firstOrNull { it.pkg == p } }
-    val pk = items.map { it.pkg }
-    val rest = order.filter { it !in pk }
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        GlassRow("\u2190  Home apps", 22, fs) { nav("settings") }
-        if (items.isEmpty()) {
-            T(
-                "Home par koi app nahi hai. App list mein kisi app par long-press karke jodo.",
-                15, fs, Modifier.padding(12.dp), 0.6f
-            )
-        }
-        LazyColumn {
-            itemsIndexed(items, key = { _, a -> a.pkg }) { i, a ->
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).glass().padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AppIcon(a, 0, fg, 30.dp)
-                    Spacer(Modifier.width(12.dp))
-                    T(a.label, 18, fs, Modifier.weight(1f))
-                    Icon(
-                        Icons.Filled.KeyboardArrowUp, contentDescription = "Up", tint = fg.copy(alpha = if (i > 0) 0.9f else 0.25f),
-                        modifier = Modifier.size(44.dp).clickable(enabled = i > 0) {
-                            val l = pk.toMutableList(); l.add(i - 1, l.removeAt(i)); setOrder(l + rest)
-                        }.padding(8.dp)
-                    )
-                    Icon(
-                        Icons.Filled.KeyboardArrowDown, contentDescription = "Down",
-                        tint = fg.copy(alpha = if (i < pk.lastIndex) 0.9f else 0.25f),
-                        modifier = Modifier.size(44.dp).clickable(enabled = i < pk.lastIndex) {
-                            val l = pk.toMutableList(); l.add(i + 1, l.removeAt(i)); setOrder(l + rest)
-                        }.padding(8.dp)
-                    )
-                    Icon(
-                        Icons.Outlined.Close, contentDescription = "Remove", tint = fg.copy(alpha = 0.7f),
-                        modifier = Modifier.size(44.dp).clickable { setOrder((pk - a.pkg) + rest) }.padding(10.dp)
-                    )
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun SwipePickerScreen(
@@ -1291,9 +985,9 @@ fun SRow(
 
 @Composable
 fun SettingsScreen(
-    prefs: SharedPreferences, fs: Float, focus: Boolean, setFocus: (Boolean) -> Unit,
-    layout: Int, setLayout: (Int) -> Unit, goal: String, setGoal: (String) -> Unit,
-    swipeLabel: String, nav: (String) -> Unit
+    prefs: SharedPreferences, fs: Float, focus: Boolean, setFocus: (Boolean) -> Unit, focusCount: Int,
+    swipeOn: Boolean, setSwipeOn: (Boolean) -> Unit, swipeLabel: String,
+    goal: String, setGoal: (String) -> Unit, onResetHome: () -> Unit, nav: (String) -> Unit
 ) {
     val ctx = LocalContext.current
     var goalDlg by remember { mutableStateOf(false) }
@@ -1307,25 +1001,32 @@ fun SettingsScreen(
             T("Launcher Settings", 24, fs, w = FontWeight.Medium)
         }
         SettingCard {
-            SRow(Icons.Outlined.GpsFixed, "Focus Mode", "Hide distracting apps & reduce usage", fs,
+            SRow(Icons.Outlined.GpsFixed, "Focus Mode", "Hide & block the apps you choose", fs,
                 onClick = { setFocus(!focus) },
                 trailing = { Switch(checked = focus, onCheckedChange = setFocus) })
+            if (focus) {
+                Div()
+                SRow(Icons.Outlined.Block, "Focus blocked apps", "$focusCount apps hidden and blocked while Focus is on", fs) {
+                    nav("focuspicker")
+                }
+            }
+        }
+        SettingCard {
+            SRow(Icons.Outlined.TouchApp, "Swipe-up gesture", if (swipeOn) "On" else "Off", fs,
+                onClick = { setSwipeOn(!swipeOn) },
+                trailing = { Switch(checked = swipeOn, onCheckedChange = setSwipeOn) })
+            Div()
+            SRow(Icons.Outlined.Apps, "Swipe-up app", swipeLabel, fs) { nav("swipeapp") }
         }
         SettingCard {
             SRow(Icons.Outlined.HourglassEmpty, "App Limits", "Reminders, schedule & short video block", fs) { nav("guard") }
             Div()
-            SRow(Icons.Outlined.Block, "Blocked Apps", "Hide or restrict apps", fs) { nav("picker") }
+            SRow(Icons.Outlined.Block, "Blocked Apps", "Block now / schedule / notification filter apps", fs) { nav("picker") }
         }
         SettingCard {
-            SRow(Icons.Outlined.GridView, "Home Layout", "List / Grid / Minimal  \u2022  ${layoutNames[layout]}", fs) {
-                setLayout((layout + 1) % layoutNames.size)
-            }
+            SRow(Icons.Outlined.GridView, "Reset home layout", "Restore default clock widget and grid", fs) { onResetHome() }
             Div()
-            SRow(Icons.Outlined.Edit, "Home apps", "Rearrange or remove apps on home", fs) { nav("reorder") }
-            Div()
-            SRow(Icons.Outlined.TouchApp, "Swipe-up app", swipeLabel, fs) { nav("swipeapp") }
-            Div()
-            SRow(Icons.Outlined.Palette, "Appearance", "Theme, wallpaper, icons, font", fs) { nav("appearance") }
+            SRow(Icons.Outlined.Palette, "Appearance", "Theme, Nothing icon pack, wallpaper, font", fs) { nav("appearance") }
         }
         T("Extras", 15, fs, Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp), 0.6f)
         SettingCard {
@@ -1353,9 +1054,9 @@ fun SettingsScreen(
 @Composable
 fun AppearanceScreen(
     prefs: SharedPreferences, fs: Float, theme: Int, font: Int, liquid: Boolean,
-    setFs: (Float) -> Unit, setTheme: (Int) -> Unit, setFont: (Int) -> Unit,
-    setLiquid: (Boolean) -> Unit, iconStyle: Int, setIconStyle: (Int) -> Unit,
-    touchFx: Boolean, setTouchFx: (Boolean) -> Unit,
+    nothingPack: Boolean, iconStyle: Int, touchFx: Boolean,
+    setFs: (Float) -> Unit, setTheme: (Int) -> Unit, setFont: (Int) -> Unit, setLiquid: (Boolean) -> Unit,
+    setNothing: (Boolean) -> Unit, setIconStyle: (Int) -> Unit, setTouchFx: (Boolean) -> Unit,
     pickWall: () -> Unit, clearWall: () -> Unit, nav: (String) -> Unit
 ) {
     val ctx = LocalContext.current
@@ -1369,6 +1070,8 @@ fun AppearanceScreen(
             T("Font size", 20, fs)
             Slider(value = fs, onValueChange = setFs, valueRange = 0.8f..1.4f)
         }
+        Sw("Use Nothing Icon Pack", nothingPack, fs, setNothing)
+        GlassRow("Icon style (pack off): ${iconStyleNames[iconStyle]}", 18, fs) { setIconStyle((iconStyle + 1) % iconStyleNames.size) }
         GlassRow("Wallpaper chuno (home screen)", 20, fs) { pickWall() }
         GlassRow("Wallpaper hatao", 20, fs) { clearWall() }
         Sw("Lock screen background match", lockBg, fs) {
@@ -1382,7 +1085,6 @@ fun AppearanceScreen(
                 prefs.edit().putBoolean("mono", on).apply()
             }
         }
-        GlassRow("Icon style: ${iconStyleNames[iconStyle]}", 20, fs) { setIconStyle((iconStyle + 1) % iconStyleNames.size) }
         Sw("Touch liquid effect (tap par)", touchFx, fs, setTouchFx)
         Sw("Liquid background (hamesha)", liquid, fs, setLiquid)
     }
@@ -1544,16 +1246,18 @@ fun GuardScreen(prefs: SharedPreferences, fs: Float, nav: (String) -> Unit) {
 }
 
 @Composable
-fun PickerScreen(apps: List<AppItem>, prefs: SharedPreferences, fs: Float, nav: (String) -> Unit) {
-    var sel by remember { mutableStateOf(prefs.getStringSet("bl_apps", emptySet())!!.toSet()) }
+fun PickerScreen(
+    apps: List<AppItem>, prefs: SharedPreferences, key: String, title: String, fs: Float, nav: (String) -> Unit
+) {
+    var sel by remember { mutableStateOf(prefs.getStringSet(key, emptySet())!!.toSet()) }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        GlassRow("\u2190  Blocked Apps", 22, fs) { nav("settings") }
+        GlassRow("\u2190  $title", 22, fs) { nav("settings") }
         LazyColumn {
             items(apps, key = { it.pkg }) { a ->
                 val on = a.pkg in sel
                 GlassRow((if (on) "\u2713  " else "     ") + a.label, 20, fs, a = if (on) 1f else 0.65f) {
                     sel = if (on) sel - a.pkg else sel + a.pkg
-                    prefs.edit().putStringSet("bl_apps", sel).apply()
+                    prefs.edit().putStringSet(key, sel).apply()
                 }
             }
         }
