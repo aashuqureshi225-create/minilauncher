@@ -75,6 +75,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -691,7 +692,7 @@ fun RecentCard(app: AppItem, t: Long, fs: Float, onDismiss: () -> Unit, onClick:
 
 @Composable
 fun RecentsScreen(
-    apps: List<AppItem>, active: Boolean, fs: Float, cleared: Long,
+    apps: List<AppItem>, active: Boolean, fs: Float, cleared: Long, prefs: SharedPreferences,
     onClear: () -> Unit, nav: (String) -> Unit
 ) {
     val ctx = LocalContext.current
@@ -706,7 +707,7 @@ fun RecentsScreen(
     }
     val dismissed = remember { mutableStateListOf<String>() }
     val shown = data.second.filter { it.second > cleared && it.first.pkg !in dismissed }
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(
             Modifier.fillMaxWidth().padding(start = 24.dp, end = 20.dp, top = 24.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -718,7 +719,7 @@ fun RecentsScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             )
         }
-        Spacer(Modifier.weight(1f))
+        Box(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) { TodoPanel(prefs, fs) }
         if (!data.first) {
             Box(Modifier.padding(24.dp)) {
                 GlassRow("Usage access chalu karo (recent apps ke liye)", 16, fs) {
@@ -726,7 +727,7 @@ fun RecentsScreen(
                 }
             }
         } else if (shown.isEmpty()) {
-            T("Koi recent app nahi", 16, fs, Modifier.align(Alignment.CenterHorizontally), 0.5f)
+            T("Koi recent app nahi", 16, fs, Modifier.align(Alignment.CenterHorizontally).padding(24.dp), 0.5f)
         } else {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -739,7 +740,7 @@ fun RecentsScreen(
                 }
             }
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(20.dp))
         T(
             "Close all", 18, fs,
             Modifier.align(Alignment.CenterHorizontally).liquid({ dismissed.clear(); onClear() })
@@ -761,6 +762,8 @@ fun RecentsScreen(
 fun Root(homeTick: Int) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val focusMgr = LocalFocusManager.current
+    val view = LocalView.current
     val prefs = remember { ctx.getSharedPreferences("mini", Context.MODE_PRIVATE) }
     var fs by remember { mutableStateOf(prefs.getFloat("fs", 1f)) }
     var theme by remember { mutableStateOf(prefs.getInt("theme", 0)) }
@@ -770,8 +773,18 @@ fun Root(homeTick: Int) {
     var iconStyle by remember { mutableStateOf(prefs.getInt("iconstyle", 0)) }
     var touchFx by remember { mutableStateOf(prefs.getBoolean("touchfx", true)) }
     var nothingPack by remember { mutableStateOf(prefs.getBoolean("nothing_pack", true)) }
+    var iconPack by remember { mutableStateOf(prefs.getString("iconpack", "") ?: "") }
+    var packVer by remember { mutableStateOf(0) }
+    var presets by remember { mutableStateOf(loadPresets(prefs)) }
     var swipeOn by remember { mutableStateOf(prefs.getBoolean("swipe_on", true)) }
     var swipePkg by remember { mutableStateOf(prefs.getString("swipe_pkg", "") ?: "") }
+    var r1On by remember { mutableStateOf(prefs.getBoolean("r1_on", true)) }
+    var r2On by remember { mutableStateOf(prefs.getBoolean("r2_on", false)) }
+    var r3On by remember { mutableStateOf(prefs.getBoolean("r3_on", false)) }
+    var r2Pkg by remember { mutableStateOf(prefs.getString("r2_pkg", "") ?: "") }
+    var r3Pkg by remember { mutableStateOf(prefs.getString("r3_pkg", "") ?: "") }
+    var r2Auto by remember { mutableStateOf(prefs.getBoolean("r2_auto", true)) }
+    var r3Auto by remember { mutableStateOf(prefs.getBoolean("r3_auto", true)) }
     var note by remember { mutableStateOf(prefs.getString("note", "") ?: "") }
     var goal by remember { mutableStateOf(prefs.getString("goal", "") ?: "") }
     var wallVer by remember { mutableStateOf(prefs.getInt("wallv", 0)) }
@@ -780,7 +793,19 @@ fun Root(homeTick: Int) {
     var sub by remember { mutableStateOf("") }
     var homeItems by remember { mutableStateOf(loadItems(prefs, legacyFavs(prefs))) }
     val setItems: (List<HomeItem>) -> Unit = { homeItems = it; saveItems(prefs, it) }
-    val pager = rememberPagerState(initialPage = 1) { 4 }
+    var curPage by remember { mutableStateOf("home") }
+    var navReq by remember { mutableStateOf("home" to 0) }
+    var handled by remember { mutableStateOf(0) }
+    val pages = remember(r1On, r2On, r3On) {
+        buildList {
+            if (r3On) add("pin3")
+            if (r2On) add("pin2")
+            if (r1On) add("recents")
+            add("home")
+            add("drawer")
+            add("settings")
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) scope.launch {
@@ -803,20 +828,19 @@ fun Root(homeTick: Int) {
     val focusApps = prefs.getStringSet("focus_apps", emptySet()) ?: emptySet()
     val apps = if (focus) allApps.filter { it.pkg !in focusApps } else allApps
 
+    val nav: (String) -> Unit = { t ->
+        when (t) {
+            "recents", "home", "drawer", "settings", "pin2", "pin3" -> { sub = ""; navReq = t to (navReq.second + 1) }
+            else -> sub = t
+        }
+    }
+
     LaunchedEffect(homeTick) {
         sub = ""
         allApps = loadApps(ctx)
-        if (pager.currentPage != 1) pager.animateScrollToPage(1)
-    }
-
-    val nav: (String) -> Unit = { t ->
-        when (t) {
-            "recents" -> { sub = ""; scope.launch { pager.animateScrollToPage(0) } }
-            "home" -> { sub = ""; scope.launch { pager.animateScrollToPage(1) } }
-            "drawer" -> { sub = ""; scope.launch { pager.animateScrollToPage(2) } }
-            "settings" -> { sub = ""; scope.launch { pager.animateScrollToPage(3) } }
-            else -> sub = t
-        }
+        focusMgr.clearFocus()
+        hideKb(view)
+        nav("home")
     }
 
     // "Add to Home" from the app list: first free cell, and the Nothing icon pack is applied automatically.
@@ -838,17 +862,19 @@ fun Root(homeTick: Int) {
         }
     }
 
-    BackHandler(sub != "" || pager.currentPage != 1) {
-        if (sub != "") sub = ""
-        else scope.launch { pager.animateScrollToPage(if (pager.currentPage == 0) 1 else pager.currentPage - 1) }
+    BackHandler(sub != "" || curPage != "home") {
+        if (sub != "") sub = "" else nav(if (curPage == "settings") "drawer" else "home")
     }
 
-    val view = LocalView.current
+    val sysView = LocalView.current
     SideEffect {
-        val c = WindowCompat.getInsetsController((view.context as Activity).window, view)
+        val c = WindowCompat.getInsetsController((sysView.context as Activity).window, sysView)
         c.isAppearanceLightStatusBars = theme == 1
         c.isAppearanceLightNavigationBars = theme == 1
     }
+
+    fun labelOf(pkg: String) =
+        if (pkg.isEmpty()) "No app chosen" else (allApps.firstOrNull { it.pkg == pkg }?.label ?: pkg)
 
     CompositionLocalProvider(LocalFg provides themeFg[theme], LocalFont provides fonts[font]) {
         Box(Modifier.fillMaxSize().background(themeBg[theme])) {
@@ -859,6 +885,31 @@ fun Root(homeTick: Int) {
                 "focuspicker" -> Page { PickerScreen(allApps, prefs, "focus_apps", "Focus mode apps", fs, nav) }
                 "insight" -> Page { InsightScreen(allApps, fs, nav) }
                 "backup" -> Page { BackupScreen(prefs, fs, nav) }
+                "iconpacks" -> Page {
+                    IconPackScreen(iconPack, setPack = { p ->
+                        iconPack = p
+                        prefs.edit().putString("iconpack", p).apply()
+                        IconPacks.clearCache()
+                        packVer += 1
+                    }, fs = fs, nav = nav)
+                }
+                "widgetpacks" -> Page {
+                    WidgetPackScreen(presets, setPresets = { presets = it; savePresets(prefs, it) }, fs = fs, nav = nav)
+                }
+                "pickpin2" -> Page {
+                    AppPickScreen("Swipe right 2 app", allApps, r2Pkg, fs, onPick = {
+                        r2Pkg = it
+                        prefs.edit().putString("r2_pkg", it).apply()
+                        if (it.isNotEmpty()) { r2On = true; prefs.edit().putBoolean("r2_on", true).apply() }
+                    }, back = "pin2", nav = nav)
+                }
+                "pickpin3" -> Page {
+                    AppPickScreen("Swipe right 3 app", allApps, r3Pkg, fs, onPick = {
+                        r3Pkg = it
+                        prefs.edit().putString("r3_pkg", it).apply()
+                        if (it.isNotEmpty()) { r3On = true; prefs.edit().putBoolean("r3_on", true).apply() }
+                    }, back = "pin3", nav = nav)
+                }
                 "swipeapp" -> Page {
                     SwipePickerScreen(allApps, swipePkg, fs, onPick = {
                         swipePkg = it
@@ -882,22 +933,37 @@ fun Root(homeTick: Int) {
                         pickWall = pickWall, clearWall = clearWall, nav = nav
                     )
                 }
-                else -> HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
-                    when (page) {
-                        0 -> Page {
-                            RecentsScreen(apps, pager.currentPage == 0, fs, cleared, onClear = {
+                else -> PagerHost(
+                    pages, curPage, navReq, handled,
+                    onHandled = { handled = it }, onPage = { curPage = it }
+                ) { name, settled, current ->
+                    when (name) {
+                        "recents" -> Page {
+                            RecentsScreen(apps, current, fs, cleared, prefs, onClear = {
                                 cleared = System.currentTimeMillis()
                                 prefs.edit().putLong("rc_clear", cleared).apply()
                                 File(ctx.filesDir, "thumbs").deleteRecursively()
                             }, nav = nav)
                         }
-                        1 -> Home(
-                            apps, homeItems, setItems, fs, wallVer, nothingPack, iconStyle, swipeOn, swipePkg, touchFx,
-                            note, goal,
+                        "pin2" -> Page {
+                            PinnedAppPage(
+                                2, r2Pkg, apps, r2Auto, { r2Auto = it; prefs.edit().putBoolean("r2_auto", it).apply() },
+                                settled, fs, onRemove = { r2Pkg = ""; prefs.edit().putString("r2_pkg", "").apply() }, nav = nav
+                            )
+                        }
+                        "pin3" -> Page {
+                            PinnedAppPage(
+                                3, r3Pkg, apps, r3Auto, { r3Auto = it; prefs.edit().putBoolean("r3_auto", it).apply() },
+                                settled, fs, onRemove = { r3Pkg = ""; prefs.edit().putString("r3_pkg", "").apply() }, nav = nav
+                            )
+                        }
+                        "home" -> Home(
+                            apps, homeItems, setItems, fs, wallVer, nothingPack, iconStyle, iconPack, packVer,
+                            swipeOn, swipePkg, touchFx, note, goal, presets,
                             setNote = { note = it; prefs.edit().putString("note", it).apply() },
                             pickWall = pickWall, nav = nav
                         )
-                        2 -> Page {
+                        "drawer" -> Page {
                             Drawer(
                                 apps, homeItems.filter { it.type == "app" }.map { it.pkg }.toSet(), prefs, fs,
                                 onAddHome = addToHome, nav = nav
@@ -910,8 +976,12 @@ fun Root(homeTick: Int) {
                                 focusCount = focusApps.size,
                                 swipeOn = swipeOn,
                                 setSwipeOn = { swipeOn = it; prefs.edit().putBoolean("swipe_on", it).apply() },
-                                swipeLabel = if (swipePkg.isEmpty()) "Google Gemini"
-                                else (allApps.firstOrNull { it.pkg == swipePkg }?.label ?: "Gemini"),
+                                swipeLabel = if (swipePkg.isEmpty()) "Google Gemini" else labelOf(swipePkg),
+                                r1On = r1On, setR1 = { r1On = it; prefs.edit().putBoolean("r1_on", it).apply() },
+                                r2On = r2On, setR2 = { r2On = it; prefs.edit().putBoolean("r2_on", it).apply() },
+                                r2Label = labelOf(r2Pkg),
+                                r3On = r3On, setR3 = { r3On = it; prefs.edit().putBoolean("r3_on", it).apply() },
+                                r3Label = labelOf(r3Pkg),
                                 goal = goal,
                                 setGoal = { goal = it; prefs.edit().putString("goal", it).apply() },
                                 onResetHome = {
@@ -987,6 +1057,9 @@ fun SRow(
 fun SettingsScreen(
     prefs: SharedPreferences, fs: Float, focus: Boolean, setFocus: (Boolean) -> Unit, focusCount: Int,
     swipeOn: Boolean, setSwipeOn: (Boolean) -> Unit, swipeLabel: String,
+    r1On: Boolean, setR1: (Boolean) -> Unit,
+    r2On: Boolean, setR2: (Boolean) -> Unit, r2Label: String,
+    r3On: Boolean, setR3: (Boolean) -> Unit, r3Label: String,
     goal: String, setGoal: (String) -> Unit, onResetHome: () -> Unit, nav: (String) -> Unit
 ) {
     val ctx = LocalContext.current
@@ -1018,6 +1091,20 @@ fun SettingsScreen(
             Div()
             SRow(Icons.Outlined.Apps, "Swipe-up app", swipeLabel, fs) { nav("swipeapp") }
         }
+        T("Swipe-right pages", 15, fs, Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp), 0.6f)
+        SettingCard {
+            SRow(Icons.Outlined.History, "Swipe right 1: Recent apps + Notepad", if (r1On) "On" else "Off", fs,
+                onClick = { setR1(!r1On) },
+                trailing = { Switch(checked = r1On, onCheckedChange = setR1) })
+            Div()
+            SRow(Icons.Outlined.Apps, "Swipe right 2: Pinned app", r2Label, fs,
+                onClick = { nav("pickpin2") },
+                trailing = { Switch(checked = r2On, onCheckedChange = setR2) })
+            Div()
+            SRow(Icons.Outlined.Apps, "Swipe right 3: Pinned app", r3Label, fs,
+                onClick = { nav("pickpin3") },
+                trailing = { Switch(checked = r3On, onCheckedChange = setR3) })
+        }
         SettingCard {
             SRow(Icons.Outlined.HourglassEmpty, "App Limits", "Reminders, schedule & short video block", fs) { nav("guard") }
             Div()
@@ -1027,6 +1114,10 @@ fun SettingsScreen(
             SRow(Icons.Outlined.GridView, "Reset home layout", "Restore default clock widget and grid", fs) { onResetHome() }
             Div()
             SRow(Icons.Outlined.Palette, "Appearance", "Theme, Nothing icon pack, wallpaper, font", fs) { nav("appearance") }
+            Div()
+            SRow(Icons.Outlined.Palette, "Icon packs", "Download, import ZIP, or pick an installed pack", fs) { nav("iconpacks") }
+            Div()
+            SRow(Icons.Outlined.Widgets, "Widget packs", "Download or import widget packs", fs) { nav("widgetpacks") }
         }
         T("Extras", 15, fs, Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp), 0.6f)
         SettingCard {

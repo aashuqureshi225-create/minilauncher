@@ -29,6 +29,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -86,7 +89,7 @@ private fun Badge(icon: androidx.compose.ui.graphics.vector.ImageVector, modifie
 
 @Composable
 private fun AppCell(
-    app: AppItem, nothing: Boolean, style: Int, fs: Float, edit: Boolean, cell: Dp,
+    app: AppItem, nothing: Boolean, style: Int, pack: String, packVer: Int, fs: Float, edit: Boolean, cell: Dp,
     onClick: () -> Unit, onLong: () -> Unit
 ) {
     val fg = LocalFg.current
@@ -95,7 +98,11 @@ private fun AppCell(
         (if (edit) Modifier.fillMaxSize() else Modifier.fillMaxSize().liquid(onClick, onLong)),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
     ) {
-        if (nothing) NothingAppIcon(app, iconSize) else AppIcon(app, style, fg, iconSize)
+        val ctx = LocalContext.current
+        val packIcon = if (pack.isNotEmpty()) remember(pack, packVer, app.pkg) { IconPacks.iconFor(ctx, pack, app.pkg) } else null
+        if (packIcon != null) {
+            Image(packIcon, contentDescription = null, modifier = Modifier.size(iconSize).clip(RoundedCornerShape(iconSize / 4)))
+        } else if (nothing) NothingAppIcon(app, iconSize) else AppIcon(app, style, fg, iconSize)
         Spacer(Modifier.height(4.dp))
         Text(
             app.label, color = fg, fontSize = (12 * fs).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -109,7 +116,7 @@ private fun AppCell(
 @Composable
 private fun GridCell(
     item: HomeItem, apps: List<AppItem>, cw: Float, ch: Float, cwDp: Dp, chDp: Dp, edit: Boolean,
-    nothingPack: Boolean, iconStyle: Int, quote: String, goal: String, fs: Float,
+    nothingPack: Boolean, iconStyle: Int, iconPack: String, packVer: Int, quote: String, goal: String, fs: Float,
     onMove: (String, Int, Int) -> Unit, onRemove: (HomeItem) -> Unit, onConfigure: (HomeItem) -> Unit,
     onEnterEdit: () -> Unit, onNote: () -> Unit
 ) {
@@ -130,7 +137,7 @@ private fun GridCell(
     ) {
         when (item.type) {
             "app" -> AppCell(
-                app!!, nothingPack, iconStyle, fs, edit, if (cwDp < chDp) cwDp else chDp,
+                app!!, nothingPack, iconStyle, iconPack, packVer, fs, edit, if (cwDp < chDp) cwDp else chDp,
                 onClick = { launchPkg(ctx, app.pkg) }, onLong = onEnterEdit
             )
             "kw" -> {
@@ -176,6 +183,7 @@ private fun Panel(onDismiss: () -> Unit, content: @Composable () -> Unit) {
         Column(
             Modifier.padding(24.dp).clip(shape).background(Color(0xFF16171A)).border(1.dp, Color.White.copy(alpha = 0.15f), shape)
                 .pointerInput(Unit) { detectTapGestures { } }.padding(14.dp)
+                .heightIn(max = 560.dp).verticalScroll(rememberScrollState())
         ) { content() }
     }
 }
@@ -183,9 +191,9 @@ private fun Panel(onDismiss: () -> Unit, content: @Composable () -> Unit) {
 @Composable
 fun Home(
     apps: List<AppItem>, items: List<HomeItem>, setItems: (List<HomeItem>) -> Unit, fs: Float,
-    wallVer: Int, nothingPack: Boolean, iconStyle: Int, swipeOn: Boolean, swipePkg: String,
-    touchFx: Boolean, note: String, goal: String, setNote: (String) -> Unit,
-    pickWall: () -> Unit, nav: (String) -> Unit
+    wallVer: Int, nothingPack: Boolean, iconStyle: Int, iconPack: String, packVer: Int,
+    swipeOn: Boolean, swipePkg: String, touchFx: Boolean, note: String, goal: String,
+    presets: List<WPreset>, setNote: (String) -> Unit, pickWall: () -> Unit, nav: (String) -> Unit
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
@@ -373,7 +381,7 @@ fun Home(
                 items.forEach { it0 ->
                     key(it0.id) {
                         GridCell(
-                            it0, apps, cw, ch, cwDp, chDp, editMode, nothingPack, iconStyle, quote, goal, fs,
+                            it0, apps, cw, ch, cwDp, chDp, editMode, nothingPack, iconStyle, iconPack, packVer, quote, goal, fs,
                             onMove = moveItem, onRemove = removeItem,
                             onConfigure = { x -> if (x.type == "kw") editorId = x.id else resizeId = x.id },
                             onEnterEdit = { editMode = true }, onNote = { noteDlg = true }
@@ -402,6 +410,12 @@ fun Home(
                     GlassRow("Quote / note", 17, fs) { showAdd = false; addKw(KwPreset.quote(), 4, 1, false) }
                     GlassRow("Custom widget (KWGT-style)", 17, fs) { showAdd = false; addKw(KwPreset.custom(), 2, 2, true) }
                     GlassRow("Android widgets (KWGT, system)", 17, fs) { showAdd = false; showProviders = true }
+                    if (presets.isNotEmpty()) {
+                        T("My widgets", 14, fs, Modifier.padding(start = 8.dp, top = 10.dp), 0.6f)
+                        presets.forEach { pr ->
+                            GlassRow(pr.name, 17, fs) { showAdd = false; addKw(kwFromJson(pr.cfg), pr.w, pr.h, false) }
+                        }
+                    }
                 }
             }
 

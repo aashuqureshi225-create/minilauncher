@@ -66,6 +66,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -276,6 +278,8 @@ fun Drawer(
     val fg = LocalFg.current
     val scope = rememberCoroutineScope()
     val tm = rememberTextMeasurer()
+    val focus = LocalFocusManager.current
+    val view = LocalView.current
     var q by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(0) }
     var menuFor by remember { mutableStateOf<String?>(null) }
@@ -294,6 +298,8 @@ fun Drawer(
         if (q.isNotEmpty() && m.size == 1) {
             launchPkg(ctx, m[0].pkg)
             q = ""
+            focus.clearFocus()
+            hideKb(view)
         }
     }
 
@@ -305,7 +311,7 @@ fun Drawer(
     var hl by remember { mutableStateOf(-1) }
     val act by animateFloatAsState(if (touching) 1f else 0f, spring(dampingRatio = 0.55f, stiffness = 300f), label = "bub")
     val ay by animateFloatAsState(ty, spring(stiffness = 700f), label = "bubY")
-    val showTodo = q.isEmpty()
+    val showTodo = false
     val showStrip = filter == 0 && q.isEmpty()
     val header = if (showTodo) 1 else 0
 
@@ -336,7 +342,6 @@ fun Drawer(
                 state = state,
                 contentPadding = PaddingValues(end = if (showStrip) 54.dp else 0.dp, top = 6.dp, bottom = 8.dp)
             ) {
-                if (showTodo) item(key = "todo") { TodoPanel(prefs, fs) }
                 itemsIndexed(list, key = { _, a -> a.pkg }) { i, app ->
                     Box {
                         ListRow(
@@ -348,7 +353,12 @@ fun Drawer(
                             },
                             highlight = touching && i == hl,
                             onLong = { menuFor = app.pkg }
-                        ) { launchPkg(ctx, app.pkg) }
+                        ) {
+                            q = ""
+                            focus.clearFocus()
+                            hideKb(view)
+                            launchPkg(ctx, app.pkg)
+                        }
                         if (menuFor == app.pkg) {
                             AppMenu(
                                 canUninstall = isUserApp(ctx, app.pkg),
@@ -407,8 +417,18 @@ fun Drawer(
                 BasicTextField(
                     value = q, onValueChange = { q = it }, singleLine = true,
                     textStyle = TextStyle(color = fg, fontSize = (18 * fs).sp, fontFamily = LocalFont.current),
-                    cursorBrush = SolidColor(fg), modifier = Modifier.fillMaxWidth()
+                    cursorBrush = SolidColor(fg),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus(); hideKb(view) }),
+                    modifier = Modifier.fillMaxWidth()
                 )
+            }
+            if (q.isNotEmpty()) {
+                Icon(
+                    Icons.Filled.Close, "Clear", tint = fg.copy(alpha = 0.7f),
+                    modifier = Modifier.size(24.dp).clickable { q = ""; focus.clearFocus(); hideKb(view) }
+                )
+                Spacer(Modifier.width(12.dp))
             }
             Icon(
                 Icons.Outlined.Mic, "Voice", tint = fg.copy(alpha = 0.7f),

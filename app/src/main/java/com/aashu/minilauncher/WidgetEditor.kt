@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -66,6 +67,7 @@ fun WidgetEditor(
     canResize: (Int, Int) -> Boolean, onChange: (HomeItem) -> Unit, onClose: () -> Unit
 ) {
     val fg = LocalFg.current
+    val ctx = LocalContext.current
     val cfg = remember(item.cfg) { kwFromJson(item.cfg) }
     var sel by remember { mutableStateOf(0) }
     if (sel >= cfg.layers.size) sel = (cfg.layers.size - 1).coerceAtLeast(0)
@@ -146,6 +148,7 @@ fun WidgetEditor(
                 }
                 Step("Width (cells)", item.w, 1, COLS, 1, fs) { if (canResize(it, item.h)) onChange(item.copy(w = it)) }
                 Step("Height (cells)", item.h, 1, ROWS, 1, fs) { if (canResize(item.w, it)) onChange(item.copy(h = it)) }
+                GlassRow("Export widget (copy JSON)", 17, fs) { exportWidget(ctx, item) }
                 Spacer(Modifier.height(24.dp))
             }
         }
